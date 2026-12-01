@@ -50,6 +50,10 @@ type LLMService struct {
 	// pendingResponse records that a response was asked for before the session
 	// was ready, to be asked for again once it is.
 	pendingResponse bool
+	// seedPending records that the first conversation has arrived and its
+	// messages have yet to go into the session, which happens once the session
+	// is ready. Guarded by mu.
+	seedPending bool
 	// audioResp is the assistant audio item currently being played, which an
 	// interruption truncates on the server so the conversation the model keeps
 	// holds what the caller actually heard. Nil when nothing is playing.
@@ -392,6 +396,9 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 	s.mu.Lock()
 	first := s.convo == nil
 	s.convo = convo
+	if first {
+		s.seedPending = true
+	}
 	s.mu.Unlock()
 
 	s.syncTools(convo.Tools())
@@ -406,7 +413,47 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 	s.mu.Lock()
 	respond := !first && dir == processor.Upstream && s.resultsAwaitingResponse
 	s.mu.Unlock()
+	if first {
+		s.seedConversation(ctx)
+	}
 	if respond {
+		s.createResponse(ctx)
+	}
+}
+
+// seedConversation puts the first conversation's user and assistant messages
+// into the session as items, once the session is ready and only once, and asks
+// the model to answer them when InferenceOnContextInitialization says so and the
+// conversation ends on a user message: the bot speaks first. Before the session
+// is ready it does nothing; the session being configured calls it again.
+func (s *LLMService) seedConversation(ctx context.Context) {
+	s.mu.Lock()
+	convo := s.convo
+	if !s.sessionReady || !s.seedPending || convo == nil {
+		s.mu.Unlock()
+		return
+	}
+	s.seedPending = false
+	s.mu.Unlock()
+
+	var last frames.Role
+	seeded := 0
+	for _, m := range convo.Messages() {
+		if m.Role != frames.RoleUser && m.Role != frames.RoleAssistant {
+			continue
+		}
+		text := m.StandardText()
+		if text == "" {
+			continue
+		}
+		s.sendMessageItem(ctx, text, string(m.Role))
+		last = m.Role
+		seeded++
+	}
+	answer := s.cfg.inferenceOnContextInitialization() && last == frames.RoleUser
+	slog.DebugContext(ctx, "seeding the realtime session with the conversation",
+		"service", s.Name(), "messages", seeded, "answer", answer)
+	if answer {
 		s.createResponse(ctx)
 	}
 }
@@ -1007,8 +1054,11 @@ func (s *LLMService) receiveTaskHandler(ctx context.Context, conn *wsutil.Conn) 
 		)
 		tasks.Await(func() { _, data, err = conn.Read(ctx) })
 		if err != nil {
+			// A read that ends while the session is still meant to be open is
+			// the connection lost: nothing reopens it, so it is reported rather
+			// than leaving the pipeline running with no model.
 			if ctx.Err() == nil {
-				slog.Debug("xai realtime read ended", "err", err)
+				s.PushError(ctx, "xai realtime connection lost", fmt.Errorf("%w: %w", errConnectionLost, err), false)
 			}
 			return
 		}
@@ -1153,6 +1203,7 @@ func (s *LLMService) sessionUpdated(ctx context.Context) {
 	pending := s.pendingResponse
 	s.pendingResponse = false
 	s.mu.Unlock()
+	s.seedConversation(ctx)
 	if pending {
 		s.createResponse(ctx)
 	}

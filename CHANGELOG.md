@@ -19,6 +19,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   remote audio arrives on (its connectivity and consent checks, every few
   seconds). It reports none until a remote audio track is subscribed and a
   round trip has been measured.
+- **`xai/realtime.Config.InferenceOnContextInitialization`**: the bot can speak
+  first, as with Gemini Live. The user and assistant messages of the first
+  conversation the service receives now go into the session once the server has
+  acknowledged its configuration (they were not sent before), and a
+  conversation that ends on a user message is answered at once. Nil means true;
+  false seeds the session and waits for the user.
+
+### Fixed
+
+- **`xai/realtime` reports a lost connection.** A connection the server closes
+  while the session is open now pushes a non-fatal `ErrorFrame` ("xai realtime
+  connection lost"); nothing opens the session again, and before it was only
+  logged at debug level, leaving the pipeline running with no model.
 
 ## [1.1.0] - 2026-11-29
 

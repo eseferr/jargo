@@ -57,6 +57,12 @@ var errNotConnected = errors.New("xairealtime: not connected")
 //nolint:gochecknoglobals // sentinel error
 var errNotGenerator = errors.New("xairealtime: the model generates continuously")
 
+// errConnectionLost wraps the read error of a session whose connection closed
+// while it was still meant to be open.
+//
+//nolint:gochecknoglobals // sentinel error
+var errConnectionLost = errors.New("xairealtime: connection lost")
+
 // errServer wraps an error event reported by the Realtime API.
 //
 //nolint:gochecknoglobals // sentinel error
@@ -148,10 +154,23 @@ type Config struct {
 	XSearchHandles []string
 	// FileSearch advertises xAI's built-in collection-search tool; nil omits it.
 	FileSearch *FileSearch `validate:"omitempty"`
+	// InferenceOnContextInitialization says whether the model answers the
+	// conversation the session is seeded with as soon as it is: the bot speaks
+	// first. The user and assistant messages of the first conversation the
+	// service receives go into the session once it is configured. Nil means
+	// true, as for Gemini Live; false seeds the session and waits for the user.
+	// A conversation that does not end on a user message is not answered.
+	InferenceOnContextInitialization *bool
 }
 
 // Validate reports whether the configuration is usable.
 func (c Config) Validate() error { return validate.Struct(c) }
+
+// inferenceOnContextInitialization reports whether the model answers the
+// conversation the session is seeded with.
+func (c Config) inferenceOnContextInitialization() bool {
+	return c.InferenceOnContextInitialization == nil || *c.InferenceOnContextInitialization
+}
 
 // serverVAD reports whether xAI drives turn detection.
 func (c Config) serverVAD() bool { return c.ServerVAD == nil || *c.ServerVAD }
