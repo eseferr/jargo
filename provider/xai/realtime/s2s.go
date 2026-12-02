@@ -90,6 +90,10 @@ type LLMService struct {
 	responseCreateOwed bool
 	// responseActive says a response is running. Guarded by mu.
 	responseActive bool
+	// responding says the model's response has been opened downstream with an
+	// LLMFullResponseStartFrame and not closed yet; speaking says its audio has
+	// been opened with a TTSStartedFrame. Guarded by mu.
+	responding, speaking bool
 }
 
 // audioResponse tracks the assistant audio item the session is playing: which
@@ -693,6 +697,51 @@ func (s *LLMService) handleInterruption(ctx context.Context) {
 		slog.DebugContext(ctx, "canceling the response failed", "service", s.Name(), "err", err)
 	}
 	s.truncateAudioResponse(ctx)
+	s.closeResponse(ctx)
+}
+
+// openResponse opens the model's response downstream with an
+// LLMFullResponseStartFrame, once per response, as the other realtime services
+// do: what follows is the bot's answer to the turn before it.
+func (s *LLMService) openResponse(ctx context.Context) {
+	s.mu.Lock()
+	open := !s.responding
+	s.responding = true
+	s.mu.Unlock()
+	if open {
+		_ = s.PushFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream)
+	}
+}
+
+// openSpeech opens the response's audio with a TTSStartedFrame at its first
+// chunk, once per response, so the transcript that goes with it reaches the
+// assistant aggregator as the bot's speech.
+func (s *LLMService) openSpeech(ctx context.Context) {
+	s.openResponse(ctx)
+	s.mu.Lock()
+	open := !s.speaking
+	s.speaking = true
+	s.mu.Unlock()
+	if open {
+		_ = s.PushFrame(ctx, frames.NewTTSStartedFrame(), processor.Downstream)
+	}
+}
+
+// closeResponse closes what openResponse and openSpeech opened: the audio with
+// a TTSStoppedFrame and the response with an LLMFullResponseEndFrame. A response
+// the user interrupted is closed at the interruption, and its response.done that
+// follows closes nothing again.
+func (s *LLMService) closeResponse(ctx context.Context) {
+	s.mu.Lock()
+	responding, speaking := s.responding, s.speaking
+	s.responding, s.speaking = false, false
+	s.mu.Unlock()
+	if speaking {
+		_ = s.PushFrame(ctx, frames.NewTTSStoppedFrame(), processor.Downstream)
+	}
+	if responding {
+		_ = s.PushFrame(ctx, frames.NewLLMFullResponseEndFrame(), processor.Downstream)
+	}
 }
 
 // handleUserStoppedSpeaking closes a turn the pipeline detected itself. With
@@ -971,6 +1020,7 @@ func (s *LLMService) disconnect(ctx context.Context) {
 	s.openCalls = map[string]bool{}
 	s.responseActive = false
 	s.responseCreateOwed = false
+	s.responding, s.speaking = false, false
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -1122,13 +1172,30 @@ func (s *LLMService) handleResponseEvent(ctx context.Context, ev serverEvent) bo
 		s.resultsAwaitingResponse = false
 		s.mu.Unlock()
 		_ = s.PushFrame(ctx, frames.NewBotStartedSpeakingFrame(), processor.Downstream)
+		s.openResponse(ctx)
 	case "response.output_audio.delta":
 		if pcm, err := base64.StdEncoding.DecodeString(ev.Delta); err == nil && len(pcm) > 0 {
 			s.trackAudio(ev, len(pcm))
+			s.openSpeech(ctx)
 			_ = s.PushFrame(ctx, frames.NewTTSAudioRawFrame(pcm, s.cfg.sampleRate(), 1), processor.Downstream)
 		}
-	case "response.output_audio_transcript.delta", "response.output_text.delta", "response.text.delta":
+	case "response.output_audio_transcript.delta":
+		// The transcript of the spoken answer: kept out of the conversation as
+		// LLM text, and recorded by the assistant aggregator as the words spoken,
+		// as the other realtime services do.
 		if ev.Delta != "" {
+			s.openResponse(ctx)
+			llmText := frames.NewLLMTextFrame(ev.Delta)
+			llmText.AppendToContext = false
+			_ = s.PushFrame(ctx, llmText, processor.Downstream)
+			ttsText := frames.NewTTSTextFrame(ev.Delta, frames.TextTypeSentence)
+			ttsText.IncludesInterFrameSpaces = true
+			_ = s.PushFrame(ctx, ttsText, processor.Downstream)
+		}
+	case "response.output_text.delta", "response.text.delta":
+		// The answer itself, in the text modality.
+		if ev.Delta != "" {
+			s.openResponse(ctx)
 			_ = s.PushFrame(ctx, frames.NewLLMTextFrame(ev.Delta), processor.Downstream)
 		}
 	case "response.done":
@@ -1267,6 +1334,7 @@ func (s *LLMService) finishResponse(ctx context.Context, ev serverEvent) {
 	s.responseCreateOwed = false
 	s.mu.Unlock()
 	_ = s.PushFrame(ctx, frames.NewBotStoppedSpeakingFrame(), processor.Downstream)
+	s.closeResponse(ctx)
 	if owed {
 		s.createResponse(ctx)
 	}

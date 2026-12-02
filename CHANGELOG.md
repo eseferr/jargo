@@ -28,6 +28,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`xai/realtime` brackets its responses like the other realtime services.**
+  A response now opens with an `LLMFullResponseStartFrame` (and a
+  `TTSStartedFrame` at its first audio) and closes once with a
+  `TTSStoppedFrame` and an `LLMFullResponseEndFrame`, at `response.done` or at
+  an interruption. The transcript of the spoken answer goes out as a
+  `TTSTextFrame` and as LLM text kept out of the conversation, as OpenAI
+  Realtime and Gemini Live send it, so the assistant aggregator records the words
+  spoken and processors that follow responses (latency, output checks) see them.
 - **`xai/realtime` reports a lost connection.** A connection the server closes
   while the session is open now pushes a non-fatal `ErrorFrame` ("xai realtime
   connection lost"); nothing opens the session again, and before it was only
