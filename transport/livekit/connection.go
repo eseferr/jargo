@@ -61,9 +61,11 @@ type Connection struct {
 	mu          sync.Mutex
 	remoteAudio *webrtc.TrackRemote
 	// receiver is the RTP receiver of the latest subscribed remote audio
-	// track; RoundTripTime reads the connection's round trip through it.
-	receiver *webrtc.RTPReceiver
-	remoteCh chan *webrtc.TrackRemote
+	// track, receiverTrack; RoundTripTime reads the connection's round trip
+	// through it. Both are cleared when that track is unsubscribed.
+	receiver      *webrtc.RTPReceiver
+	receiverTrack *webrtc.TrackRemote
+	remoteCh      chan *webrtc.TrackRemote
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -136,7 +138,7 @@ func Connect(cfg Config) (*Connection, error) {
 		if track.Kind() != webrtc.RTPCodecTypeAudio {
 			return
 		}
-		c.deliverAudioUnsubscribed(rp.Identity())
+		c.unsubscribedAudio(track, rp.Identity())
 	}
 	cb.OnDataPacket = func(data lksdk.DataPacket, params lksdk.DataReceiveParams) {
 		switch p := data.(type) {
@@ -229,15 +231,30 @@ type remoteAudio struct {
 func (c *Connection) subscribedAudio(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver, participant string) {
 	c.mu.Lock()
 	c.remoteAudio = track
-	if receiver != nil {
-		c.receiver = receiver
-	}
+	// The latest track's receiver replaces the previous one even when it is
+	// nil: a round trip read through an older track's receiver may no longer
+	// be the connection the remote audio arrives on.
+	c.receiver = receiver
+	c.receiverTrack = track
 	c.mu.Unlock()
 	select {
 	case c.remoteCh <- track:
 	default:
 	}
 	c.deliverAudioTrack(track, participant)
+}
+
+// unsubscribedAudio forgets the receiver of a remote audio track the room
+// unsubscribed from, when it is the one RoundTripTime reads, and hands the
+// unsubscription on.
+func (c *Connection) unsubscribedAudio(track *webrtc.TrackRemote, participant string) {
+	c.mu.Lock()
+	if track != nil && track == c.receiverTrack {
+		c.receiver = nil
+		c.receiverTrack = nil
+	}
+	c.mu.Unlock()
+	c.deliverAudioUnsubscribed(participant)
 }
 
 // OnAudioTrack registers the handler for a remote audio track the room
@@ -320,7 +337,8 @@ func (c *Connection) RemoteAudioTrack(ctx context.Context) (*webrtc.TrackRemote,
 // RoundTripTime is the latest round trip between the bot and the LiveKit
 // server, as ICE measures it with the connectivity and consent checks of the
 // connection the remote audio arrives on, every few seconds. ok is false until
-// a remote audio track is subscribed and a round trip has been measured.
+// a remote audio track is subscribed and a round trip has been measured, and
+// again once the latest subscribed remote audio track is unsubscribed.
 func (c *Connection) RoundTripTime() (rtt time.Duration, ok bool) {
 	c.mu.Lock()
 	r := c.receiver
