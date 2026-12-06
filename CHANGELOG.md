@@ -35,6 +35,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A TTS request slower than the stop-frame timeout no longer ends its
+  context.** While a provider request is still running, its audio context does
+  not go quiet, so a slow first audio (a local model synthesizing a long
+  sentence) is no longer reported as a context with no audio, its
+  `TTSStoppedFrame` no longer goes out ahead of the audio, and its text reaches
+  the conversation.
 - **`openai/realtime` reports a lost connection.** A connection the server
   closes while the session is open now pushes a non-fatal `ErrorFrame`
   ("openai realtime connection lost"); nothing opens the session again, and
