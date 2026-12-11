@@ -27,6 +27,8 @@ const (
 	UsageSTT ServiceUsageKind = "stt"
 	UsageLLM ServiceUsageKind = "llm"
 	UsageTTS ServiceUsageKind = "tts"
+	// UsageRealtime is audio a realtime service's provider billed by time.
+	UsageRealtime ServiceUsageKind = "realtime"
 )
 
 // ServiceLatencyRecord is one measurement of how long a service took.
@@ -73,6 +75,9 @@ type ServiceUsageRecord struct {
 	AudioSeconds float64
 	// Characters is the characters synthesized, for text-to-speech.
 	Characters int
+	// BillableAudioSeconds is the audio billed by time, for a realtime service
+	// whose provider reports no tokens.
+	BillableAudioSeconds float64
 
 	// PromptTokens is the tokens in the prompt, for an LLM.
 	PromptTokens int64
@@ -237,6 +242,9 @@ func usageRecord(m frames.MetricsData, at time.Time) (ServiceUsageRecord, bool) 
 	case frames.TTSUsageMetricsData:
 		r.Kind = UsageTTS
 		r.Characters = m.Value
+	case frames.RealtimeUsageMetricsData:
+		r.Kind = UsageRealtime
+		r.BillableAudioSeconds = m.Value.BillableAudioSeconds
 	default:
 		return ServiceUsageRecord{}, false
 	}

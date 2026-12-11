@@ -95,11 +95,21 @@ type STTUsage struct {
 	AudioSeconds float64
 }
 
+// RealtimeUsage is audio a realtime (speech-to-speech) service's provider bills
+// by time rather than by tokens. xAI's realtime API reports no token counts, only
+// the audio seconds it bills. It is raw usage, not cost, and each report is the
+// amount since the one before it, so a consumer sums them across a session.
+type RealtimeUsage struct {
+	// BillableAudioSeconds is the billed audio since the last report.
+	BillableAudioSeconds float64
+}
+
 // MetricsData is one measurement carried by a MetricsFrame. The concrete types
 // are the kinds a processor can report: TTFBMetricsData, TTFAMetricsData,
 // TTFATMetricsData,
 // ProcessingMetricsData, LLMUsageMetricsData, STTUsageMetricsData,
-// TTSUsageMetricsData, TextAggregationMetricsData and TurnMetricsData. A
+// TTSUsageMetricsData, RealtimeUsageMetricsData, TextAggregationMetricsData and
+// TurnMetricsData. A
 // consumer switches on the type to read the value.
 type MetricsData interface {
 	// MetricsProcessor is the name of the processor that measured it.
@@ -205,6 +215,14 @@ type STTUsageMetricsData struct {
 	Value STTUsage
 }
 
+// RealtimeUsageMetricsData is the audio a realtime service's provider billed by
+// time, for a provider that reports no tokens.
+type RealtimeUsageMetricsData struct {
+	BaseMetricsData
+	// Value is the usage.
+	Value RealtimeUsage
+}
+
 // TTSUsageMetricsData is the number of characters a TTS service synthesized,
 // which is what providers bill against.
 type TTSUsageMetricsData struct {
@@ -271,6 +289,7 @@ var (
 	_ MetricsData = LLMUsageMetricsData{}
 	_ MetricsData = STTUsageMetricsData{}
 	_ MetricsData = TTSUsageMetricsData{}
+	_ MetricsData = RealtimeUsageMetricsData{}
 	_ MetricsData = TextAggregationMetricsData{}
 	_ MetricsData = TurnMetricsData{}
 )

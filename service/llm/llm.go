@@ -878,6 +878,20 @@ func (b *Base) PushTokenUsage(ctx context.Context, u frames.LLMTokenUsage) error
 	return b.PushFrame(ctx, f, processor.Downstream)
 }
 
+// PushRealtimeUsage emits a MetricsFrame carrying audio a realtime service's
+// provider billed by time, for a provider that reports no tokens. It is gated on
+// usage metrics being enabled, as token usage is.
+func (b *Base) PushRealtimeUsage(ctx context.Context, u frames.RealtimeUsage) error {
+	if !b.UsageMetricsEnabled() {
+		return nil
+	}
+	f := frames.NewMetricsFrame(frames.RealtimeUsageMetricsData{
+		Processor: b.Name(), Model: b.modelName(),
+		Value: u,
+	})
+	return b.PushFrame(ctx, f, processor.Downstream)
+}
+
 // StartTTFBMetrics starts this generation's time-to-first-byte clock. A service
 // calls it immediately before issuing the request. It measures nothing once the
 // pipeline has had the only measurement it asked for, which leaves the clock

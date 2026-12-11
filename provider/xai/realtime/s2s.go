@@ -1076,12 +1076,15 @@ type responseObject struct {
 	Usage  *usage `json:"usage"`
 }
 
-// usage is the per-response token accounting. xAI reports totals only, with no
-// per-modality breakdown, so the audio and text token fields stay zero.
+// usage is the per-response accounting. xAI reports token totals only, with no
+// per-modality breakdown, so the audio and text token fields stay zero. Its
+// realtime API reports the token totals as zero and bills audio by time
+// instead: BillableAudioSeconds is the audio billed for the response.
 type usage struct {
-	TotalTokens  int64 `json:"total_tokens"`  //nolint:tagliatelle // xAI wire field
-	InputTokens  int64 `json:"input_tokens"`  //nolint:tagliatelle // xAI wire field
-	OutputTokens int64 `json:"output_tokens"` //nolint:tagliatelle // xAI wire field
+	TotalTokens          int64   `json:"total_tokens"`           //nolint:tagliatelle // xAI wire field
+	InputTokens          int64   `json:"input_tokens"`           //nolint:tagliatelle // xAI wire field
+	OutputTokens         int64   `json:"output_tokens"`          //nolint:tagliatelle // xAI wire field
+	BillableAudioSeconds float64 `json:"billable_audio_seconds"` //nolint:tagliatelle // xAI wire field
 }
 
 // tokenUsage converts the wire accounting into the framework's usage shape.
@@ -1343,18 +1346,24 @@ func (s *LLMService) finishResponse(ctx context.Context, ev serverEvent) {
 	}
 }
 
-// reportUsage forwards the token accounting on a response.done event to metrics
-// and telemetry. xAI reports it at the top level
-// on some responses and inside the response object on others.
+// reportUsage forwards the accounting on a response.done event to metrics and
+// telemetry: the token counts when there are any, and the audio billed by time.
+// xAI reports it at the top level on some responses and inside the response
+// object on others.
 func (s *LLMService) reportUsage(ctx context.Context, ev serverEvent) {
 	u := ev.Usage
 	if u == nil && ev.Response != nil {
 		u = ev.Response.Usage
 	}
-	if u == nil || u.TotalTokens == 0 {
+	if u == nil {
 		return
 	}
-	_ = s.StartLLMUsageMetrics(ctx, u.tokenUsage())
+	if u.TotalTokens != 0 {
+		_ = s.StartLLMUsageMetrics(ctx, u.tokenUsage())
+	}
+	if u.BillableAudioSeconds > 0 {
+		_ = s.PushRealtimeUsage(ctx, frames.RealtimeUsage{BillableAudioSeconds: u.BillableAudioSeconds})
+	}
 }
 
 // CanGenerateMetrics reports that this service times the conversation and reports

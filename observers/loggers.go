@@ -433,6 +433,8 @@ func (o *MetricsLog) logMetric(d frames.MetricsData, at float64) {
 		o.log.DebugContext(ctx, "stt usage", with("audio_seconds", m.Value.AudioSeconds)...)
 	case frames.TTSUsageMetricsData:
 		o.log.DebugContext(ctx, "tts usage", with("characters", m.Value)...)
+	case frames.RealtimeUsageMetricsData:
+		o.log.DebugContext(ctx, "realtime usage", with("billable_audio_seconds", m.Value.BillableAudioSeconds)...)
 	case frames.TextAggregationMetricsData:
 		o.log.DebugContext(ctx, "text aggregation", with("value", m.Value.Seconds())...)
 	case frames.TurnMetricsData:
