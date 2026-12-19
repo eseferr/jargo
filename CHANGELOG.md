@@ -10,6 +10,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Gemini Live no longer loses the conversation's tools when the first
+  conversation arrives late.** The session is opened ahead of the pipeline and
+  opened again when the first conversation brings tools or changes the
+  instruction. That second setup used to resume from the first session's
+  handle once the server had sent it, and the server restores a resumed session
+  with the tools it was first set up with, ignoring the new ones: the model then
+  called no function for the whole session. It happened whenever the first
+  conversation came after the handle, as when something slow runs before the
+  bot's first words. The session is now opened afresh for the first
+  conversation; a lost session is still resumed from the latest handle.
+
 ## [1.9.0] - 2026-12-18
 
 ### Changed
