@@ -141,7 +141,7 @@ type LLMService struct {
 	// again.
 	stopped atomic.Bool
 	// resumptionHandle is the latest handle the server gave for resuming the
-	// session, which a session opened again resumes from. Guarded by mu.
+	// session, which a lost session opened again resumes from. Guarded by mu.
 	resumptionHandle string
 	// sentInstruction is the system instruction the session was set up with,
 	// which the first conversation is compared with. Guarded by mu.
@@ -645,7 +645,7 @@ func (s *LLMService) LLMAdapter() llm.BuiltinToolHolder { return &s.adapter }
 // configured system instruction and tools, and the Live API takes both in the
 // setup message and nowhere else, so a conversation that changes the effective
 // instruction, or brings tools of its own, is applied by opening the session
-// again with it.
+// again with it, afresh rather than resumed.
 //
 // A later one is the conversation moving on. The model keeps its own history,
 // so what it brings is the results of the tool calls the model asked for, and,
@@ -697,7 +697,9 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 			"using the conversation's", "service", s.Name())
 	}
 	if instructionChanged || hasTools {
-		s.reconnect(ctx)
+		// Afresh, not resumed: the session so far holds no conversation, and one
+		// resumed from its handle would keep the setup it was opened with.
+		s.reopen(ctx, false)
 	}
 
 	// The results already in the first conversation were produced before this
@@ -1010,16 +1012,39 @@ func (s *LLMService) sendTurnComplete(ctx context.Context, content map[string]an
 	}
 }
 
-// reconnect opens the session again, so its setup carries what the conversation
-// settled, and resumes it from the last handle the server gave.
+// reconnect opens a lost session again, resuming it from the last handle the
+// server gave.
 func (s *LLMService) reconnect(ctx context.Context) {
+	s.reopen(ctx, true)
+}
+
+// reopen closes the session and opens it again, so its setup carries what the
+// service holds now.
+//
+// Resumed, the new session continues from the last handle the server gave,
+// which is what brings a lost session back with its conversation.
+//
+// The server restores a resumed session with the tools it was first set up
+// with and ignores the ones in the new setup. So the session opened again for
+// the first conversation, which is how that conversation's tools and
+// instruction are applied, is not resumed: the handle is dropped, and with it
+// a session that held no conversation yet. Had it been resumed, the model
+// would have been left without the tools for the whole session.
+func (s *LLMService) reopen(ctx context.Context, resume bool) {
 	s.lockConn()
 	defer s.connMu.Unlock()
 	if s.stopped.Load() {
 		return
 	}
-	slog.InfoContext(ctx, "reopening the live session", "service", s.Name())
+	slog.InfoContext(ctx, "reopening the live session", "service", s.Name(), "resume", resume)
 	s.disconnect(ctx)
+	if !resume {
+		// Only now that the old session is closed: until then it may still hand
+		// out a handle.
+		s.mu.Lock()
+		s.resumptionHandle = ""
+		s.mu.Unlock()
+	}
 	if err := s.connect(ctx); err != nil {
 		s.PushError(ctx, "gemini live reconnect failed", err, true)
 	}

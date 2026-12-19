@@ -3,6 +3,8 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,7 +21,8 @@ import (
 )
 
 // droppingSession is a Live server that acknowledges each session's setup,
-// hands out a resumption handle, and then drops the first drops sessions.
+// hands out a resumption handle named for the session (handle-1 for the first),
+// and then drops the first drops sessions.
 type droppingSession struct {
 	*httptest.Server
 	mu     sync.Mutex
@@ -48,7 +51,7 @@ func newDroppingSession(t *testing.T, drops int) *droppingSession {
 		d.mu.Unlock()
 		for _, m := range []map[string]any{
 			{"setupComplete": map[string]any{}},
-			{"sessionResumptionUpdate": map[string]any{"newHandle": "handle-1", "resumable": true}},
+			{"sessionResumptionUpdate": map[string]any{"newHandle": fmt.Sprintf("handle-%d", n), "resumable": true}},
 		} {
 			raw, _ := json.Marshal(m)
 			if c.Write(req.Context(), websocket.MessageText, raw) != nil {
@@ -132,6 +135,79 @@ func TestALostSessionIsResumed(t *testing.T) {
 		t.Errorf("sessionResumption = %v, want the handle the server gave", resumption)
 	}
 	waitFor(t, "the resumed session to take input", s.readyForInput.Load)
+}
+
+// heldHandle is the resumption handle the service holds.
+func (s *LLMService) heldHandle() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resumptionHandle
+}
+
+// resumptionHandleOf is the handle a setup asks to resume from, empty when it
+// asks for a session of its own.
+func resumptionHandleOf(setup map[string]any) string {
+	resumption, _ := setup["sessionResumption"].(map[string]any)
+	h, _ := resumption["handle"].(string)
+	return h
+}
+
+// The session opened again for the first conversation is not resumed from the
+// handle of the one before it. The server restores a resumed session with the
+// tools it was first set up with, so a conversation whose tools arrive once the
+// handle is in would leave the model without them.
+func TestTheFirstConversationOpensTheSessionAfresh(t *testing.T) {
+	withTools := greeting()
+	withTools.SetTools([]frames.Tool{sampleTool("from_context")})
+	withPrompt := frames.NewLLMContext("be terse")
+	withPrompt.AddUserMessage("hi")
+
+	for name, convo := range map[string]*frames.LLMContext{
+		"bringing tools":           withTools,
+		"changing the instruction": withPrompt,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newDroppingSession(t, 0)
+			s := New(Config{APIKey: "k", BaseURL: wsURL(&recordingSession{Server: srv.Server})})
+			runningLive(t, s)
+			waitFor(t, "the first session's handle", func() bool { return s.heldHandle() == "handle-1" })
+
+			s.handleContext(t.Context(), convo, processor.Downstream)
+
+			waitFor(t, "the session to be opened again", func() bool { return srv.setupCount() >= 2 })
+			if h := resumptionHandleOf(srv.setup(1)); h != "" {
+				t.Errorf("the setup resumes from %q, want a session of its own", h)
+			}
+			if convo == withTools {
+				if got := declaredNames(srv.setup(1)); len(got) != 1 || got[0] != "from_context" {
+					t.Errorf("tools = %v, want the conversation's", got)
+				}
+			}
+		})
+	}
+}
+
+// A session lost after the first conversation is resumed from the handle of
+// the session that conversation opened, not left without one.
+func TestASessionLostAfterTheFirstConversationIsResumed(t *testing.T) {
+	srv := newDroppingSession(t, 0)
+	s := New(Config{APIKey: "k", BaseURL: wsURL(&recordingSession{Server: srv.Server})})
+	runningLive(t, s)
+	waitFor(t, "the first session's handle", func() bool { return s.heldHandle() == "handle-1" })
+	convo := greeting()
+	convo.SetTools([]frames.Tool{sampleTool("from_context")})
+	s.handleContext(t.Context(), convo, processor.Downstream)
+	waitFor(t, "the second session's handle", func() bool { return s.heldHandle() == "handle-2" })
+
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	s.handleConnectionError(t.Context(), conn, io.ErrUnexpectedEOF)
+
+	waitFor(t, "the session to be opened again", func() bool { return srv.setupCount() >= 3 })
+	if h := resumptionHandleOf(srv.setup(2)); h != "handle-2" {
+		t.Errorf("the setup resumes from %q, want the handle of the session the conversation opened", h)
+	}
 }
 
 // After maxConsecutiveFailures lost sessions in a row, the service stops
