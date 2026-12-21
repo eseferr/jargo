@@ -25,8 +25,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   acknowledged its configuration (they were not sent before), and a
   conversation that ends on a user message is answered at once. Nil means true;
   false seeds the session and waits for the user.
+- **`openai/realtime.Config.InferenceOnContextInitialization`**: whether the
+  bot answers the first conversation the service receives. Nil means true, as
+  before; false seeds the session with the conversation and waits for the user
+  (the first conversation was always answered).
 
 ### Fixed
+
+- **`openai/realtime` reports a lost connection.** A connection the server
+  closes while the session is open now pushes a non-fatal `ErrorFrame`
+  ("openai realtime connection lost"); nothing opens the session again, and
+  before it was only logged at debug level, leaving the pipeline running with
+  no model.
 
 - **`xai/realtime` brackets its responses like the other realtime services.**
   A response now opens with an `LLMFullResponseStartFrame` (and a

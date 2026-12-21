@@ -107,17 +107,25 @@ func runRealtimeCollecting(t *testing.T, url string, upstream bool) (
 	*pipeline.Worker, chan error, func() []frames.Frame,
 ) {
 	t.Helper()
-	svc := realtime.New(realtime.Config{APIKey: "k", BaseURL: url})
+	return runRealtimeWith(t, realtime.Config{APIKey: "k", BaseURL: url}, upstream)
+}
+
+// runRealtimeWith is runRealtimeCollecting with the service configured by cfg.
+func runRealtimeWith(t *testing.T, cfg realtime.Config, upstream bool) (
+	*pipeline.Worker, chan error, func() []frames.Frame,
+) {
+	t.Helper()
+	svc := realtime.New(cfg)
 	var mu sync.Mutex
 	var got []frames.Frame
-	cfg := pipeline.WorkerConfig{
+	wcfg := pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params:                  pipeline.Params{AudioInSampleRate: 24000, AudioOutSampleRate: 24000},
 	}
 	if upstream {
-		cfg.ReachedUpstreamFilter = pipeline.AnyFrame
+		wcfg.ReachedUpstreamFilter = pipeline.AnyFrame
 	}
-	task := pipeline.NewWorker(pipeline.New(svc), cfg)
+	task := pipeline.NewWorker(pipeline.New(svc), wcfg)
 	record := func(_ context.Context, f frames.Frame) {
 		mu.Lock()
 		got = append(got, f)

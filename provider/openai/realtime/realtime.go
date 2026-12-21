@@ -61,6 +61,12 @@ var errNotConnected = errors.New("openairealtime: not connected")
 //nolint:gochecknoglobals // sentinel error
 var errNotGenerator = errors.New("openairealtime: the model generates continuously")
 
+// errConnectionLost wraps the read error of a session whose connection closed
+// while it was still meant to be open.
+//
+//nolint:gochecknoglobals // sentinel error
+var errConnectionLost = errors.New("openairealtime: connection lost")
+
 // errServer wraps an error event reported by the Realtime API.
 //
 //nolint:gochecknoglobals // sentinel error
@@ -94,7 +100,18 @@ type Config struct {
 	// plus a margin, and uses half a second until that is known. Pin it for a
 	// turn-start strategy that is not driven by voice activity.
 	UserAudioPrerollSecs *float64 `validate:"omitempty,min=0"`
+	// InferenceOnContextInitialization says whether the model answers the
+	// first conversation the service receives as soon as the session is ready:
+	// the bot speaks first. Nil means true, as for Gemini Live; false seeds the
+	// session with the conversation and waits for the user.
+	InferenceOnContextInitialization *bool
 }
 
 // Validate reports whether the configuration is usable.
 func (c Config) Validate() error { return validate.Struct(c) }
+
+// inferenceOnContextInitialization reports whether the model answers the first
+// conversation.
+func (c Config) inferenceOnContextInitialization() bool {
+	return c.InferenceOnContextInitialization == nil || *c.InferenceOnContextInitialization
+}

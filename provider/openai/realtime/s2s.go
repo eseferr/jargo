@@ -55,8 +55,12 @@ type LLMService struct {
 	// and is created once it is. Guarded by mu.
 	runWhenReady bool
 	// needsConversationSetup says the session has not been seeded with the
-	// conversation yet; the first response does it. Guarded by mu.
+	// conversation yet; the first response does it, or the first conversation
+	// when the model does not answer it. Guarded by mu.
 	needsConversationSetup bool
+	// setupWhenReady says the first conversation arrived, not to be answered,
+	// before the session was ready, and seeds it once it is. Guarded by mu.
+	setupWhenReady bool
 	// addedManually are the items this service put into the conversation,
 	// whose echo from the server is not the model's doing. Guarded by mu.
 	addedManually map[string]bool
@@ -407,6 +411,11 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 		// this session existed, so they are recorded as known rather than sent:
 		// the model never asked for them and has nothing to do with them.
 		s.processCompletedCalls(ctx, convo, false)
+		if !s.cfg.inferenceOnContextInitialization() {
+			// The session takes the conversation in and waits for the user.
+			s.setupWhenReadyOrNow(ctx)
+			return
+		}
 		// The model answers at the first opportunity.
 		s.createResponse(ctx)
 		return
@@ -627,24 +636,8 @@ func (s *LLMService) createResponse(ctx context.Context) {
 		return
 	}
 
-	if setup {
-		params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{})
-		if err != nil {
-			s.PushError(ctx, "openai realtime: converting the conversation", err, false)
-			return
-		}
-		slog.DebugContext(ctx, "setting the realtime conversation up", "service", s.Name(),
-			"items", len(params.Messages))
-		for _, item := range params.Messages {
-			s.mu.Lock()
-			s.addedManually[item.ID] = true
-			s.mu.Unlock()
-			s.sendEvent(ctx, protocol.NewConversationItemCreateEvent(item))
-		}
-		s.sendSessionUpdate(ctx)
-		s.mu.Lock()
-		s.needsConversationSetup = false
-		s.mu.Unlock()
+	if setup && !s.setupConversation(ctx, convo) {
+		return
 	}
 
 	// Active from the moment the request is sent, not from response.created: a
@@ -659,6 +652,47 @@ func (s *LLMService) createResponse(ctx context.Context) {
 	s.sendEvent(ctx, protocol.NewResponseCreateEvent(&protocol.ResponseProperties{
 		OutputModalities: s.enabledModalities(),
 	}))
+}
+
+// setupConversation seeds the session with the conversation, as items, and
+// configures it again now that the conversation's instruction and tools are
+// known. It reports false when the conversation could not be converted.
+func (s *LLMService) setupConversation(ctx context.Context, convo *frames.LLMContext) bool {
+	params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{})
+	if err != nil {
+		s.PushError(ctx, "openai realtime: converting the conversation", err, false)
+		return false
+	}
+	slog.DebugContext(ctx, "setting the realtime conversation up", "service", s.Name(),
+		"items", len(params.Messages))
+	for _, item := range params.Messages {
+		s.mu.Lock()
+		s.addedManually[item.ID] = true
+		s.mu.Unlock()
+		s.sendEvent(ctx, protocol.NewConversationItemCreateEvent(item))
+	}
+	s.sendSessionUpdate(ctx)
+	s.mu.Lock()
+	s.needsConversationSetup = false
+	s.mu.Unlock()
+	return true
+}
+
+// setupWhenReadyOrNow seeds the session with the first conversation without
+// asking for a response: at once when the session is ready, else once it is.
+// A response asked for meanwhile seeds it first anyway.
+func (s *LLMService) setupWhenReadyOrNow(ctx context.Context) {
+	s.mu.Lock()
+	if !s.sessionReady {
+		s.setupWhenReady = true
+		s.mu.Unlock()
+		return
+	}
+	convo, setup := s.convo, s.needsConversationSetup
+	s.mu.Unlock()
+	if setup && convo != nil {
+		s.setupConversation(ctx, convo)
+	}
 }
 
 // enabledModalities is what a response is made of: audio when the session
@@ -954,8 +988,11 @@ func (s *LLMService) receiveTaskHandler(ctx context.Context, conn *wsutil.Conn) 
 		)
 		tasks.Await(func() { _, data, err = conn.Read(ctx) })
 		if err != nil {
+			// A read that ends while the session is still meant to be open is
+			// the connection lost: nothing reopens it, so it is reported rather
+			// than leaving the pipeline running with no model.
 			if ctx.Err() == nil {
-				slog.Debug("openai realtime read ended", "err", err)
+				s.PushError(ctx, "openai realtime connection lost", fmt.Errorf("%w: %w", errConnectionLost, err), false)
 			}
 			return
 		}
@@ -990,11 +1027,14 @@ func (s *LLMService) handleEvent(ctx context.Context, ev *protocol.ServerEvent) 
 	case ev.Type == "session.updated":
 		s.mu.Lock()
 		s.sessionReady = true
-		run := s.runWhenReady
-		s.runWhenReady = false
+		run, setup := s.runWhenReady, s.setupWhenReady
+		s.runWhenReady, s.setupWhenReady = false, false
 		s.mu.Unlock()
-		if run {
+		switch {
+		case run:
 			s.createResponse(ctx)
+		case setup:
+			s.setupWhenReadyOrNow(ctx)
 		}
 	case ev.Type == "conversation.item.retrieved":
 		if ev.Item != nil {
