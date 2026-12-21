@@ -29,6 +29,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   bot answers the first conversation the service receives. Nil means true, as
   before; false seeds the session with the conversation and waits for the user
   (the first conversation was always answered).
+- **`google/live.Config.TranscriptionLanguages`**: the languages the user may
+  speak, sent as hints for the transcription of their audio. Empty leaves the
+  language to be detected, as before.
 
 ### Fixed
 

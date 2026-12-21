@@ -3,6 +3,7 @@ package live
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -82,6 +83,29 @@ func TestTheSetupCarriesTheDefaults(t *testing.T) {
 		if v, ok := gen[key]; ok {
 			t.Errorf("%s = %v, want it left out", key, v)
 		}
+	}
+}
+
+// The languages the user may speak go out as hints for the transcription of
+// their audio, as locale codes; without any the language is left to detection.
+func TestTheSetupCarriesTheTranscriptionLanguages(t *testing.T) {
+	hints := func(s *LLMService) string {
+		b, err := json.Marshal(setupOf(t, s)["inputAudioTranscription"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if got := hints(New(Config{APIKey: "k", Language: language.Turkish})); got != "{}" {
+		t.Errorf("without languages = %s, want {}", got)
+	}
+	s := New(Config{APIKey: "k", TranscriptionLanguages: []language.Language{language.Turkish, "es-MX"}})
+	if got, want := hints(s), `{"languageCodes":["tr-TR","es-MX"]}`; got != want {
+		t.Errorf("configured = %s, want %s", got, want)
+	}
+	updateSettings(t, s, &Settings{TranscriptionLanguages: settings.Set([]language.Language{language.French})})
+	if got, want := hints(s), `{"languageCodes":["fr-FR"]}`; got != want {
+		t.Errorf("updated = %s, want %s", got, want)
 	}
 }
 

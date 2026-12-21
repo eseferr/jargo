@@ -117,6 +117,10 @@ type Settings struct {
 	// language it lists is converted ("es" to "es-ES"); any other is sent as it
 	// stands.
 	Language settings.Opt[language.Language] `settings:"language"`
+	// TranscriptionLanguages are the hints for the transcription of the user's
+	// audio, as Gemini's locale codes, converted like Language; empty leaves the
+	// language to be detected.
+	TranscriptionLanguages settings.Opt[[]language.Language] `settings:"transcription_languages"`
 	// MediaResolution is how finely the model sees images and video.
 	MediaResolution settings.Opt[MediaResolution] `settings:"media_resolution"`
 	// VAD tunes the server's voice activity detection; nil leaves its defaults.
@@ -142,6 +146,9 @@ func (s *Settings) ApplyUpdate(delta any) (settings.Changed, error) {
 	if d, ok := delta.(*Settings); ok {
 		if l, given := d.Language.Value(); given {
 			d.Language = settings.Set(geminiLanguage(l))
+		}
+		if ls, given := d.TranscriptionLanguages.Value(); given {
+			d.TranscriptionLanguages = settings.Set(geminiLanguageCodes(ls))
 		}
 	}
 	return settings.ApplyFields(s, delta)
@@ -177,6 +184,7 @@ func newSettings(cfg Config) *Settings {
 		lang = geminiLanguage(cfg.Language)
 	}
 	s.Language = settings.Set(lang)
+	s.TranscriptionLanguages = settings.Set(geminiLanguageCodes(cfg.TranscriptionLanguages))
 	resolution := cfg.MediaResolution
 	if resolution == "" {
 		resolution = MediaResolutionUnspecified
@@ -241,6 +249,15 @@ func (s *LLMService) model() string { return s.live.Model.Or("") }
 // for the language, or l as it stands when it lists none.
 func geminiLanguage(l language.Language) language.Language {
 	return language.Language(language.Resolve(l, geminiLanguages, false))
+}
+
+// geminiLanguageCodes is geminiLanguage for each of ls.
+func geminiLanguageCodes(ls []language.Language) []language.Language {
+	codes := make([]language.Language, 0, len(ls))
+	for _, l := range ls {
+		codes = append(codes, geminiLanguage(l))
+	}
+	return codes
 }
 
 // mandarinCN is the code Gemini Live takes for Chinese, which it speaks as

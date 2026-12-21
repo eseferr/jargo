@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/provider/google/gemini"
 	googleframes "github.com/gojargo/jargo/provider/google/grounding"
@@ -502,7 +503,7 @@ func (s *LLMService) setup() (map[string]any, error) {
 	setup := map[string]any{
 		"model":                    s.connector.ModelPath(s.model()),
 		"generationConfig":         gen,
-		"inputAudioTranscription":  map[string]any{},
+		"inputAudioTranscription":  inputTranscriptionConfig(live.TranscriptionLanguages.Or(nil)),
 		"outputAudioTranscription": map[string]any{},
 		"sessionResumption":        resumption,
 	}
@@ -561,6 +562,16 @@ func setGiven[T any](m map[string]any, key string, o settings.Opt[T]) {
 	if v, ok := o.Value(); ok {
 		m[key] = v
 	}
+}
+
+// inputTranscriptionConfig asks for the transcription of the user's audio, with
+// the languages they may speak as hints when there are any.
+func inputTranscriptionConfig(languages []language.Language) map[string]any {
+	config := map[string]any{}
+	if len(languages) > 0 {
+		config["languageCodes"] = languages
+	}
+	return config
 }
 
 // realtimeInputConfig is how the server detects activity and what a turn

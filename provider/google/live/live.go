@@ -88,6 +88,12 @@ type Config struct {
 	// Gemini Live lists is sent as its locale code ("es" as "es-ES"); any other
 	// is sent as it stands.
 	Language language.Language
+	// TranscriptionLanguages are the languages the user may speak, sent as hints
+	// for the transcription of their audio; they do not limit what the model
+	// itself understands. Each is converted like Language. Empty leaves the
+	// language to be detected, which can take a short answer for a word of
+	// another language.
+	TranscriptionLanguages []language.Language
 	// MediaResolution is how finely the model sees images and video; empty
 	// leaves it to the model.
 	MediaResolution MediaResolution
