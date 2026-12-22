@@ -80,7 +80,8 @@ type LLMService struct {
 	contentAwaitingResponse bool
 
 	// readyForInput says the session has been seeded with the conversation, or
-	// needed no seeding, and takes realtime input. Audio before it is dropped.
+	// needed no seeding, and takes realtime input. Audio before it is held; see
+	// heldAudio. Set only by markReadyForInput.
 	readyForInput atomic.Bool
 	// runWhenReady says the conversation arrived before the session was ready,
 	// so seeding it waits for the session. Guarded by mu.
@@ -124,6 +125,24 @@ type LLMService struct {
 	audioPaused atomic.Bool
 	// userIsSpeaking says the user's turn is in progress. Guarded by mu.
 	userIsSpeaking bool
+	// activityOpen says this session was sent the start of the user's turn and
+	// not its end yet. The API closes a session sent an end without a start, so
+	// an end goes only after one; disconnect clears it. Guarded by mu.
+	activityOpen bool
+	// heldAudio is the user's audio while the session does not take input:
+	// before the first conversation is seeded, and while the session is opened
+	// again. It is sent once the session takes input, so what the user said
+	// meanwhile is not lost. With server-side detection off it holds only a
+	// turn's audio, onset included, and heldTurn says it does; several turns
+	// are held as one. At most heldAudioSecs of the most recent audio are kept.
+	// Guarded by mu.
+	heldAudio []byte
+	heldRate  int
+	heldTurn  bool
+	// inputMu serializes deciding on and sending realtime input, so the input
+	// held while the session did not take it reaches the session ahead of what
+	// follows, and a turn's audio after its start. Taken before mu.
+	inputMu sync.Mutex
 	// preroll holds the most recent user audio outside a turn, while server-side
 	// detection is off, to replay once a turn starts, so the onset that started
 	// it is not clipped. Guarded by mu.
@@ -180,6 +199,15 @@ const (
 	prerollMarginSecs  = 0.1
 	defaultPrerollSecs = 0.5
 )
+
+// heldAudioSecs bounds the user's audio held while the session does not take
+// input. Longer than a session takes to open again, and than a flow's silent
+// opening usually lasts; older audio would have the model answer something
+// stale.
+const heldAudioSecs = 10.0
+
+// heldChunkSecs is the size of the chunks the held audio is sent in.
+const heldChunkSecs = 0.1
 
 // Connector customizes how the Live session is addressed and authorized, so a
 // deployment with a different endpoint or auth scheme (Vertex AI, which
@@ -763,7 +791,7 @@ func (s *LLMService) handleSessionReady(ctx context.Context) {
 		s.createInitialResponse(ctx, false)
 	case resumed:
 		// The server restores the session it resumes, so it takes input at once.
-		s.readyForInput.Store(true)
+		s.markReadyForInput(ctx)
 	case reseed:
 		s.createInitialResponse(ctx, true)
 	}
@@ -804,7 +832,7 @@ func (s *LLMService) createInitialResponse(ctx context.Context, forReconnect boo
 	}
 	if len(params.Contents) == 0 {
 		// Nothing to seed the session with, so it takes input right away.
-		s.readyForInput.Store(true)
+		s.markReadyForInput(ctx)
 		return
 	}
 
@@ -840,24 +868,88 @@ func (s *LLMService) createInitialResponse(ctx context.Context, forReconnect boo
 		s.needsInitialTurnComplete = true
 		s.mu.Unlock()
 	}
-	s.readyForInput.Store(true)
+	s.markReadyForInput(ctx)
 }
 
-// handleUserStoppedSpeaking starts the wait for the model's answer, and on a
-// 2.5 session seeded without being asked to answer, completes the turn so the
-// model answers with what it was seeded with in mind.
-func (s *LLMService) handleUserStoppedSpeaking(ctx context.Context) {
+// markReadyForInput marks the session as taking realtime input and sends it
+// what was held meanwhile.
+//
+// With server-side detection off, a turn the user is in is started on this
+// session, which never got its start: either it began before the session took
+// input, or its start went to a session since lost. The audio held is sent
+// inside it, and a turn that already ended is ended, so the session gets the
+// turn whole. With detection on, the held audio is streamed as it is.
+func (s *LLMService) markReadyForInput(ctx context.Context) {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	s.readyForInput.Store(true)
 	s.mu.Lock()
-	s.userIsSpeaking = false
-	s.preroll = nil
+	pcm, rate, turn, speaking := s.heldAudio, s.heldRate, s.heldTurn, s.userIsSpeaking
+	s.heldAudio, s.heldRate, s.heldTurn = nil, 0, false
+	if s.vadDisabled && speaking {
+		// The audio held is the turn's, onset included, so the pre-roll that
+		// is kept only outside a turn has nothing to add.
+		turn = true
+		s.preroll = nil
+	}
 	s.mu.Unlock()
-	s.StartTTFBMetrics()
-	if !s.ready.Load() {
+	if !s.vadDisabled {
+		s.sendHeldAudio(ctx, pcm, rate)
 		return
 	}
-	if s.vadDisabled && s.readyForInput.Load() {
+	if !turn {
+		return
+	}
+	slog.DebugContext(ctx, "sending the user's turn held while the session did not take input",
+		"service", s.Name(), "bytes", len(pcm), "ended", !speaking)
+	s.startActivity(ctx)
+	s.sendHeldAudio(ctx, pcm, rate)
+	if !speaking {
+		s.endActivity(ctx)
+		s.completeInitialTurn(ctx)
+	}
+}
+
+// sendHeldAudio sends audio held while the session did not take input, in
+// chunks of heldChunkSecs, the size it is streamed in rather than one message
+// of up to heldAudioSecs.
+func (s *LLMService) sendHeldAudio(ctx context.Context, pcm []byte, rate int) {
+	if rate <= 0 {
+		return
+	}
+	size := int(float64(rate*2) * heldChunkSecs)
+	size -= size % 2
+	for len(pcm) > 0 {
+		n := min(size, len(pcm))
+		s.sendAudioBlob(ctx, pcm[:n], rate)
+		pcm = pcm[n:]
+	}
+}
+
+// startActivity tells the session the user's turn started. Called with inputMu
+// held.
+func (s *LLMService) startActivity(ctx context.Context) {
+	s.mu.Lock()
+	s.activityOpen = true
+	s.mu.Unlock()
+	s.sendRealtimeInput(ctx, map[string]any{"activityStart": map[string]any{}})
+}
+
+// endActivity tells the session the user's turn ended, when the session was
+// told it started. Called with inputMu held.
+func (s *LLMService) endActivity(ctx context.Context) {
+	s.mu.Lock()
+	open := s.activityOpen
+	s.activityOpen = false
+	s.mu.Unlock()
+	if open {
 		s.sendRealtimeInput(ctx, map[string]any{"activityEnd": map[string]any{}})
 	}
+}
+
+// completeInitialTurn completes the turn a 2.5 session seeded without being
+// asked to answer is waiting for, once.
+func (s *LLMService) completeInitialTurn(ctx context.Context) {
 	s.mu.Lock()
 	needed := s.needsInitialTurnComplete
 	s.needsInitialTurnComplete = false
@@ -867,6 +959,30 @@ func (s *LLMService) handleUserStoppedSpeaking(ctx context.Context) {
 			slog.ErrorContext(ctx, "completing the first turn failed", "service", s.Name(), "err", err)
 		}
 	}
+}
+
+// handleUserStoppedSpeaking starts the wait for the model's answer, and on a
+// 2.5 session seeded without being asked to answer, completes the turn so the
+// model answers with what it was seeded with in mind.
+//
+// The session is told the turn ended only when it was told it started. A turn
+// ending while the session does not take input is held, and sent whole once it
+// does.
+func (s *LLMService) handleUserStoppedSpeaking(ctx context.Context) {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	s.mu.Lock()
+	s.userIsSpeaking = false
+	s.preroll = nil
+	s.mu.Unlock()
+	s.StartTTFBMetrics()
+	if !s.ready.Load() || !s.readyForInput.Load() {
+		return
+	}
+	if s.vadDisabled {
+		s.endActivity(ctx)
+	}
+	s.completeInitialTurn(ctx)
 }
 
 // PushFrame pushes a frame, sending function call results to the session on
@@ -1369,33 +1485,63 @@ func (s *LLMService) runToolCalls(ctx context.Context, tc *toolCall) {
 	}
 }
 
-// sendAudio streams the user's audio to the session, once it is seeded and
-// unless audio is paused. With server-side detection on, it streams all of it,
-// since the detection needs the uninterrupted stream. With it off, it streams
-// only inside the user's turn, the session discarding anything outside one, and
-// keeps the most recent audio outside a turn as the pre-roll to replay when the
-// next one starts.
+// sendAudio streams the user's audio to the session, unless audio is paused.
+// With server-side detection on, it streams all of it, since the detection
+// needs the uninterrupted stream. With it off, it streams only inside the
+// user's turn, the session discarding anything outside one, and keeps the most
+// recent audio outside a turn as the pre-roll to replay when the next one
+// starts. What would be streamed while the session does not take input is held
+// until it does.
 func (s *LLMService) sendAudio(ctx context.Context, pcm []byte, sampleRate, channels int) {
-	if len(pcm) == 0 || s.audioPaused.Load() || !s.ready.Load() || !s.readyForInput.Load() {
+	if len(pcm) == 0 || s.audioPaused.Load() {
 		return
 	}
+	if channels < 1 {
+		channels = 1
+	}
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	taking := s.ready.Load() && s.readyForInput.Load()
 	s.mu.Lock()
-	inTurn := s.userIsSpeaking
-	if s.vadDisabled && !inTurn {
-		if channels < 1 {
-			channels = 1
-		}
+	if s.vadDisabled && !s.userIsSpeaking {
 		keep := int(float64(sampleRate*channels*2) * s.prerollSecs)
-		s.preroll = append(s.preroll, pcm...)
-		if len(s.preroll) > keep {
-			s.preroll = s.preroll[len(s.preroll)-keep:]
-		}
+		s.preroll = keepRecent(s.preroll, pcm, keep)
 		s.prerollRate = sampleRate
+		s.mu.Unlock()
+		return
+	}
+	if !taking {
+		s.holdAudioLocked(pcm, sampleRate, channels)
+		// Inside a turn: its start, if it went to a session since lost, is
+		// sent again with the audio.
+		s.heldTurn = s.heldTurn || s.vadDisabled
 		s.mu.Unlock()
 		return
 	}
 	s.mu.Unlock()
 	s.sendAudioBlob(ctx, pcm, sampleRate)
+}
+
+// holdAudioLocked adds audio to what is held while the session does not take
+// input, keeping the most recent heldAudioSecs. Audio at another rate than the
+// held replaces it. Called with mu held.
+func (s *LLMService) holdAudioLocked(pcm []byte, sampleRate, channels int) {
+	if s.heldRate != sampleRate {
+		s.heldAudio = nil
+	}
+	s.heldAudio = keepRecent(s.heldAudio, pcm, int(float64(sampleRate*channels*2)*heldAudioSecs))
+	s.heldRate = sampleRate
+}
+
+// keepRecent appends pcm to buf and keeps the last keep bytes of it, on a
+// sample boundary.
+func keepRecent(buf, pcm []byte, keep int) []byte {
+	keep -= keep % 2
+	buf = append(buf, pcm...)
+	if len(buf) > keep {
+		buf = buf[len(buf)-keep:]
+	}
+	return buf
 }
 
 // sendAudioBlob sends one chunk of PCM as realtime input.
@@ -1419,14 +1565,28 @@ func (s *LLMService) sendRealtimeInput(ctx context.Context, input map[string]any
 // detection off, the session is told so, and the pre-roll is replayed inside
 // the turn: the speech that started it arrived, and was kept, before the turn
 // was detected.
+//
+// While the session does not take input, the turn is held instead, starting
+// with its pre-roll, and started on the session once it does.
 func (s *LLMService) handleUserStartedSpeaking(ctx context.Context) {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
 	s.mu.Lock()
 	s.userIsSpeaking = true
-	s.mu.Unlock()
-	if !s.vadDisabled || !s.ready.Load() || !s.readyForInput.Load() {
+	if s.vadDisabled && (!s.ready.Load() || !s.readyForInput.Load()) {
+		s.heldTurn = true
+		if len(s.preroll) > 0 && s.prerollRate > 0 {
+			s.holdAudioLocked(s.preroll, s.prerollRate, 1)
+		}
+		s.preroll = nil
+		s.mu.Unlock()
 		return
 	}
-	s.sendRealtimeInput(ctx, map[string]any{"activityStart": map[string]any{}})
+	s.mu.Unlock()
+	if !s.vadDisabled {
+		return
+	}
+	s.startActivity(ctx)
 	s.flushPreroll(ctx)
 }
 
@@ -1498,6 +1658,8 @@ func (s *LLMService) disconnect(ctx context.Context) {
 	conn, cancel, connection := s.conn, s.cancel, s.connectionTask
 	s.conn, s.cancel, s.connCtx, s.connectionTask = nil, nil, nil, nil
 	s.ready.Store(false)
+	// A turn started on the closed session is started again on the next one.
+	s.activityOpen = false
 	s.stopTranscriptFlushLocked()
 	s.stopEndDeferralLocked()
 	s.deferredEnd = nil

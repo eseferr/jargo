@@ -219,7 +219,8 @@ func TestAReopenedSessionIsSeededAgain(t *testing.T) {
 	}
 }
 
-// Audio is not sent until the session has been seeded.
+// Audio is not sent until the session has been seeded; what came before is
+// held and sent first.
 func TestAudioWaitsForTheSessionToBeSeeded(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := New(Config{APIKey: "k", BaseURL: wsURL(srv)})
@@ -234,8 +235,8 @@ func TestAudioWaitsForTheSessionToBeSeeded(t *testing.T) {
 	s.handleContext(t.Context(), frames.NewLLMContext(""), processor.Downstream)
 	s.sendAudio(t.Context(), []byte{1, 2, 3, 4}, 16000, 1)
 	settle()
-	if n := len(srv.withKey("realtimeInput")); n != 1 {
-		t.Errorf("sent %d realtime inputs, want the audio", n)
+	if n := len(srv.withKey("realtimeInput")); n != 2 {
+		t.Errorf("sent %d realtime inputs, want the audio held and the audio after it", n)
 	}
 }
 
