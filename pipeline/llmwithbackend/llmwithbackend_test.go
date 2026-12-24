@@ -264,6 +264,7 @@ func TestTheFrontendGuidanceCoversDelegationAndTheBackendsMessages(t *testing.T)
 		guidance := bound(t, nil, frames.LLMServiceKindCascade, nil).FrontendInstruction()
 		for _, want := range []string{
 			"delegate tool", `marked "Backend:"`, `"Backend (working):"`, "to start, change or stop its work",
+			"Speak the language of the conversation",
 		} {
 			if !strings.Contains(guidance, want) {
 				t.Errorf("guidance lacks %q", want)

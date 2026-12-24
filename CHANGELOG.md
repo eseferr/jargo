@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `LLMWithBackend`'s pairing instruction tells the frontend to speak the conversation's language. Its English example lines were copied word for word into calls in other languages.
 - A conversation whose `ToolsSchema` holds only custom tools, such as Gemini's `google_search`, sends them. They were left out of the request unless a standard tool was advertised beside them.
 - Canceling several function calls settles them one at a time. A call that reports its result while the handler of another is still being canceled keeps that result, where it was marked canceled and its result dropped.
 - An `LLMMessagesTransformFrame` on a speech-to-speech service gets a deep copy of the messages, provider-specific ones included. Editing such a message in place changed it in the context at once, and the provider's conversation never got the change.

@@ -65,9 +65,9 @@ const PairingInstructionStrategyPlaceholder = "{strategy}"
 
 // FrontendPairingInstruction is how the frontend's model works with a backend,
 // appended to its system instruction: what the backend is and when to
-// delegate, that to the user there is one assistant, what to do after
-// delegating, and what to do with the backend's messages. The request
-// strategy's guidance (how the request is worded) goes where
+// delegate, that to the user there is one assistant, which language to speak,
+// what to do after delegating, and what to do with the backend's messages. The
+// request strategy's guidance (how the request is worded) goes where
 // PairingInstructionStrategyPlaceholder stands, at the end of the first
 // paragraph. The frontend's own system instruction says what the backend is
 // for. ConnectorConfig.FrontendPairingInstruction replaces it.
@@ -79,6 +79,9 @@ const PairingInstructionStrategyPlaceholder = "{strategy}"
 // instruction most, so the restatement is what makes it delegate a stop; the
 // first paragraph alone, with the rule in it, does not, nor does the rule as a
 // list of cases.
+//
+// Without the LANGUAGE paragraph a model copies the English example lines into
+// a call in another language.
 const FrontendPairingInstruction = "THE BACKEND: You have a backend for anything that needs a " +
 	"backend tool or careful reasoning. It sees nothing of the conversation but what you delegate, and nothing you " +
 	"say reaches it: to start, change or stop its work, call the delegate tool, at once, in " +
@@ -93,6 +96,9 @@ const FrontendPairingInstruction = "THE BACKEND: You have a backend for anything
 	"ONE ASSISTANT: To the user there is one assistant, you: never mention the backend, " +
 	"delegation, a handoff or tools. Say what is being done as your own doing, such as \"I'm " +
 	"checking\", never \"the backend is checking\", and never that you passed anything along.\n\n" +
+	"LANGUAGE: Speak the language of the conversation. The example lines here are in English only to " +
+	"show the kind of sentence: say yours in the user's language, and relay the backend's messages " +
+	"in it too, whatever language they arrive in.\n\n" +
 	"AFTER DELEGATING: Acknowledge in one short sentence of your own that fits the request, " +
 	"naming the task briefly if that reads naturally. For example: " +
 	"\"Let me look into that\", \"Sure, I'll get on that now\" or \"Okay, pulling that up now\". If " +
