@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A backend no longer tells the user a reply it wrote before a newer request reached it. A request that came while its model wrote a reply waited for that reply, which went out as written, so a correction ("make it Tuesday") followed a result it had already changed. The reply is now withheld, and the run that takes the request up reads `llmworker.WithheldReplyInstruction` and says what of it still holds. A run queued for a held request no longer lets the backend report idle before it starts.
 - A conversation whose `ToolsSchema` holds only custom tools, such as Gemini's `google_search`, sends them. They were left out of the request unless a standard tool was advertised beside them.
 - Canceling several function calls settles them one at a time. A call that reports its result while the handler of another is still being canceled keeps that result, where it was marked canceled and its result dropped.
 - An `LLMMessagesTransformFrame` on a speech-to-speech service gets a deep copy of the messages, provider-specific ones included. Editing such a message in place changed it in the context at once, and the provider's conversation never got the change.

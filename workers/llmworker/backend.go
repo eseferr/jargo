@@ -135,6 +135,15 @@ const ExplicitRequestInstruction = "If this request asks for something, tell the
 	SpokenMark + ". If it only stops or changes work already under way, tell them nothing: the " +
 	"assistant already has."
 
+// WithheldReplyInstruction follows a request that reached the backend while
+// its model was writing a reply to the user. The reply is not sent: it was
+// written without the request, which may have changed or stopped the work it
+// reports on.
+const WithheldReplyInstruction = "(Your last message was not told to the user: a newer request " +
+	"reached you while you were writing it. Act on that request, and tell the user, in one message " +
+	"that begins with " + SpokenMark + ", whatever of your last message still holds after it. If the " +
+	"request stops that work, tell them nothing about it.)"
+
 // BackendEvent is what a BackendSession yields: a BackendOutput, a
 // BackendToolCall, a BackendIdle or a BackendError.
 type BackendEvent interface {
@@ -578,6 +587,9 @@ type BackendWorker struct {
 	// nothing new to react to. Cleared once a context frame that holds the
 	// request reaches the LLM.
 	requestAwaitingRun int
+	// runQueued reports whether runAwaitingRequest queued a run the LLM has not
+	// picked up yet, so the backend does not look idle meanwhile.
+	runQueued bool
 }
 
 // NewBackend builds a backend worker. It reports an error when the LLM service
@@ -654,6 +666,7 @@ func (b *BackendWorker) onBeforeLLMFrame(_ context.Context, f frames.Frame) {
 	switch fr := f.(type) {
 	case *frames.LLMContextFrame:
 		b.runsRequested++
+		b.runQueued = false
 		if b.requestAwaitingRun >= 0 && len(fr.Context.Messages()) > b.requestAwaitingRun {
 			b.requestAwaitingRun = -1
 		}
@@ -665,6 +678,7 @@ func (b *BackendWorker) onBeforeLLMFrame(_ context.Context, f frames.Frame) {
 		// interruption, and not later at the assistant aggregator, where a reset
 		// could erase a run that had just started.
 		b.runsRequested, b.runsCompleted = 0, 0
+		b.runQueued = false
 	}
 }
 
@@ -726,7 +740,7 @@ func resultDeclinesRun(f *frames.FunctionCallResultFrame) bool {
 // outstanding, or a call in flight.
 func (b *BackendWorker) Working() bool {
 	b.mu.Lock()
-	pending := b.requestsPending > 0
+	pending := b.requestsPending > 0 || b.runQueued
 	b.mu.Unlock()
 	return pending || b.modelBusy() || b.AssistantAggregator().HasFunctionCallsInProgress()
 }
@@ -852,6 +866,9 @@ func (b *BackendWorker) runAwaitingRequest(ctx context.Context) {
 	b.mu.Unlock()
 	if waiting && !b.modelBusy() && !b.synchronousCallInFlight() {
 		slog.DebugContext(ctx, "running the model on the request that was held", "worker", b.Name())
+		b.mu.Lock()
+		b.runQueued = true
+		b.mu.Unlock()
 		b.QueueFrame(ctx, frames.NewLLMRunFrame())
 	}
 }
@@ -868,6 +885,7 @@ func (b *BackendWorker) stopWork(ctx context.Context, reason string) {
 	b.mu.Lock()
 	b.requestsPending = 0
 	b.requestAwaitingRun = -1
+	b.runQueued = false
 	b.mu.Unlock()
 	b.QueueFrame(ctx, frames.NewInterruptionFrame())
 	b.llm.CancelFunctionCalls(ctx, reason)
@@ -904,11 +922,21 @@ func (b *BackendWorker) onAssistantTurnStopped(ctx context.Context, message aggr
 	b.mu.Lock()
 	b.runsCompleted++
 	attached := b.attached != nil
+	// A request that came during the turn is not in the context the model
+	// wrote it from.
+	superseded := b.requestAwaitingRun >= 0 || b.requestsPending > 0
 	b.mu.Unlock()
 	if !attached {
 		return
 	}
 	note, spoken := splitSpoken(strings.TrimSpace(message.Content))
+	// Withheld only while no later run has started, so the run that takes the
+	// request up is sure to read the instruction.
+	if superseded && spoken != "" && !b.modelBusy() {
+		slog.DebugContext(ctx, "withholding a reply written before a newer request", "worker", b.Name())
+		spoken = ""
+		b.Context().AddMessage(frames.Message{Role: frames.RoleUser, Text: WithheldReplyInstruction})
+	}
 	err := func() error {
 		if note != "" {
 			if err := b.emit(ctx, BackendOutput{Text: note}, true); err != nil {
