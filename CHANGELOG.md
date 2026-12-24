@@ -14,6 +14,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`mihu.NewSTT`**: Mihu's streaming speech-to-text (Umay Stream) over its
+  WebSocket API, 16 kHz PCM, with hints for Turkish. The VAD's end of speech
+  flushes the sentence; a busy server (close 1013) is worth another try, a
+  refused parameter (4400) is not.
 - **`livekit.Connection.RoundTripTime`** reports the latest round trip between
   the bot and the LiveKit server, as ICE measures it on the connection the
   remote audio arrives on (its connectivity and consent checks, every few

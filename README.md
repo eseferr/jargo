@@ -95,8 +95,8 @@ a caller hears, and cost the same on both. [Method](docs/benchmarks.md).
 Pick any per category; each is a small `Config` + constructor.
 
 - **STT**: AssemblyAI, AWS Transcribe, Azure, Cartesia, Deepgram (incl. Flux),
-  ElevenLabs, Fal, Gladia, Google Cloud, Gradium, Kyutai, Mistral, Moonshine
-  (local), NVIDIA, OpenAI, Rime, Sarvam, Smallest, Soniox, Speechmatics,
+  ElevenLabs, Fal, Gladia, Google Cloud, Gradium, Kyutai, Mihu, Mistral,
+  Moonshine (local), NVIDIA, OpenAI, Rime, Sarvam, Smallest, Soniox, Speechmatics,
   Together, Whisper (OpenAI, Groq, whisper.cpp), xAI.
 - **LLM**: Anthropic (direct + Bedrock), AWS Bedrock, Azure OpenAI, Baseten,
   Cerebras, Crusoe, DeepSeek, Fireworks, Google Gemini (direct + Vertex), Groq,
