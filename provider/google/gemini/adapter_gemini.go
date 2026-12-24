@@ -4,7 +4,6 @@
 package gemini
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -682,110 +681,6 @@ func (a *Adapter) FunctionDeclarations(tools []frames.Tool) []map[string]any {
 	}
 	a.warnSchemaAdaptations(adapted)
 	return decls
-}
-
-// geminiParameters returns the tool's JSON-Schema parameters adapted to what
-// Gemini accepts, recording each kind of adaptation made in notes. On a parse
-// error the raw schema passes through unchanged.
-func geminiParameters(raw json.RawMessage, notes map[string]bool) any {
-	if len(raw) == 0 {
-		return nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var schema map[string]any
-	if dec.Decode(&schema) != nil {
-		return raw
-	}
-	return adaptSchema(schema, notes)
-}
-
-// adaptSchema recursively adapts a JSON schema to the subset Gemini accepts.
-//
-// Tool schemas are JSON Schema, but Gemini takes only a limited subset of it
-// (its schema object follows OpenAPI 3.0's, which predates JSON Schema
-// alignment) and rejects anything outside that subset. Three constructs need
-// adapting:
-//
-//   - Keys it has no field for, namely additionalProperties and vendor
-//     extensions (x- prefixed, such as the x-mcp-header an MCP server may
-//     attach to its tool properties), are dropped.
-//   - A union type (a list of types) becomes the equivalent anyOf.
-//   - enum members must be strings, so an enum holding other values is dropped
-//     and its constraint lost.
-//
-// notes collects one description per kind of adaptation applied.
-func adaptSchema(schema any, notes map[string]bool) any {
-	obj, ok := schema.(map[string]any)
-	if !ok {
-		return schema
-	}
-	result := make(map[string]any, len(obj))
-	// Sorted, so a type rewritten as anyOf settles a clash with an explicit
-	// anyOf the same way every time.
-	for _, key := range slices.Sorted(maps.Keys(obj)) {
-		value := obj[key]
-		dict, isDict := value.(map[string]any)
-		list, isList := value.([]any)
-		switch {
-		case unsupportedSchemaKey(key):
-			notes[fmt.Sprintf("dropped unsupported key '%s'", key)] = true
-		case key == "properties" && isDict:
-			// Keys here name the tool's parameters rather than schema keywords,
-			// so adapt the values but keep every key.
-			props := make(map[string]any, len(dict))
-			for name, prop := range dict {
-				props[name] = adaptSchema(prop, notes)
-			}
-			result[key] = props
-		case key == "type" && isList:
-			notes["converted a union 'type' to 'anyOf'"] = true
-			result["anyOf"] = unionAsAnyOf(list)
-		case key == "enum" && isList && !allStrings(list):
-			notes["dropped a non-string 'enum', losing its constraint"] = true
-		case isDict:
-			result[key] = adaptSchema(dict, notes)
-		case isList:
-			result[key] = adaptEach(list, notes)
-		default:
-			result[key] = value
-		}
-	}
-	return result
-}
-
-// unsupportedSchemaKey reports whether Gemini has no field for a schema key:
-// additionalProperties, and the x- prefixed vendor extensions.
-func unsupportedSchemaKey(key string) bool {
-	return key == "additionalProperties" || strings.HasPrefix(key, "x-")
-}
-
-// unionAsAnyOf renders a union type as the equivalent anyOf.
-func unionAsAnyOf(members []any) []any {
-	anyOf := make([]any, 0, len(members))
-	for _, member := range members {
-		anyOf = append(anyOf, map[string]any{"type": member})
-	}
-	return anyOf
-}
-
-// adaptEach adapts every item of a list of schemas.
-func adaptEach(items []any, notes map[string]bool) []any {
-	out := make([]any, 0, len(items))
-	for _, item := range items {
-		out = append(out, adaptSchema(item, notes))
-	}
-	return out
-}
-
-// allStrings reports whether every member of an enum is a string.
-func allStrings(members []any) bool {
-	for _, m := range members {
-		if _, ok := m.(string); !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // warnSchemaAdaptations reports the tool schemas that had to be adapted before

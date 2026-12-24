@@ -35,6 +35,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Gemini takes tool schemas with references and the rest of JSON Schema.**
+  A tool whose parameters had `$defs` / `$ref` (as a generator writes named
+  types, an MCP server's tools for one) failed the request, and on the Live
+  API the session setup ("Unknown name \"$defs\""), because Gemini's schema
+  object refuses every key it has no field for. Local references are now
+  inlined (a recursive one is cut to a plain object, one that does not resolve
+  is dropped), and only the keys of Gemini's schema object are kept: the
+  others (`$schema`, `deprecated`, `readOnly`, `exclusiveMinimum`, `allOf` …)
+  are dropped, as `additionalProperties` and `x-*` were. `null` in a union
+  type, an `anyOf` or an `enum` becomes `nullable`, `oneOf` becomes `anyOf`, a
+  string `const` an `enum` of one and the first of `examples` the `example`.
+  Each adaptation is reported once per tool, as before.
 - **`llmworker` no longer tells a reply written before a newer request.** A
   request that reaches the backend while its model writes a reply to the user
   used to wait for that reply, which went out as written: a correction ("make
