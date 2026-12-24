@@ -1113,3 +1113,47 @@ func callsFromLLM(convo *frames.LLMContext, calls []frames.ToolCall) []frames.Fu
 	}
 	return out
 }
+
+func TestAPipelineOutsideARunnerReportsWhy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, err := New(Config{Frontend: newDelegatingFrontend(""), Backend: weatherBackend(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		off := false
+		worker := pipeline.NewWorker(pipeline.New(service), pipeline.WorkerConfig{
+			Name: "frontend", EnableRTVI: &off, EnableTurnTracking: &off, IdleTimeout: -1,
+			ProcessorUnusablePolicy: pipeline.UnusableCancel,
+		})
+		var mu sync.Mutex
+		var reported []error
+		event.On(&worker.Registry, pipeline.EventPipelineError, func(_ context.Context, f *frames.ErrorFrame) {
+			mu.Lock()
+			reported = append(reported, f.Err)
+			mu.Unlock()
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		// Run without a runner: the backend could never be found, so the setup
+		// fails as a processor error the app sees, not a log line.
+		_ = worker.Run(ctx, workers.Params{})
+		if ctx.Err() != nil {
+			t.Fatal("the pipeline ran on without its backend")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(reported) == 0 || !errors.Is(reported[0], ErrNoRunner) {
+			t.Fatalf("reported %v, want ErrNoRunner", reported)
+		}
+	})
+}
+
+func TestSetupOutsideAPipelineWorkerIsRefused(t *testing.T) {
+	service, err := New(Config{Frontend: newDelegatingFrontend(""), Backend: weatherBackend(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Setup(t.Context(), processor.Setup{}); !errors.Is(err, ErrNoRunner) {
+		t.Fatalf("Setup = %v, want ErrNoRunner", err)
+	}
+}

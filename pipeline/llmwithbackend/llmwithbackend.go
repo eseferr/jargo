@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
@@ -43,6 +44,11 @@ var ErrNoBuiltinTools = errors.New("the frontend cannot carry built-in tools")
 // frontend; the error names the service's own reason.
 var ErrFrontendDeclined = errors.New("the LLM service declines the frontend role")
 
+// ErrNoRunner is reported at setup when the frontend does not run in a
+// pipeline worker that a workers.Runner runs: the backend is found through the
+// runner's registry, and without one it could never be reached.
+var ErrNoRunner = errors.New("LLMWithBackend needs a pipeline worker run by a workers.Runner")
+
 // ErrToolWithoutHandler is reported when a tool the connector builds carries no
 // handler to install on the frontend.
 var ErrToolWithoutHandler = errors.New("the tool carries no handler")
@@ -69,10 +75,12 @@ type Config struct {
 }
 
 // workerHost is what the pipeline worker the frontend runs in offers: adding
-// the local backend as a child, and the jobs the session with it runs on.
+// the local backend as a child, the jobs the session with it runs on, and the
+// registry the backend is found through.
 type workerHost interface {
 	jobcontext.Requester
 	AddWorkers(ctx context.Context, children ...workers.Worker)
+	WorkerRegistry() *registry.WorkerRegistry
 }
 
 // LLMWithBackend is a conversational LLM, kept fast and light, with a backend
@@ -218,11 +226,16 @@ func (l *LLMWithBackend) PredictiveDelegation() *PredictiveDelegation { return l
 func (l *LLMWithBackend) Tool() frames.Tool { return l.connector.Tool() }
 
 // Setup adds a local backend worker as a child of the pipeline worker, sets the
-// frontend up, and opens the session with the backend.
+// frontend up, and opens the session with the backend. It reports ErrNoRunner
+// when the pipeline is not run by a pipeline worker in a workers.Runner, so a
+// pipeline that could never reach its backend does not start.
 func (l *LLMWithBackend) Setup(ctx context.Context, s processor.Setup) error {
 	host, ok := s.PipelineWorker.(workerHost)
 	if !ok {
-		return l.Pipeline.Setup(ctx, s)
+		return fmt.Errorf("%w: the pipeline is not run by a pipeline worker", ErrNoRunner)
+	}
+	if host.WorkerRegistry() == nil {
+		return fmt.Errorf("%w: the pipeline worker is not attached to a runner", ErrNoRunner)
 	}
 	// Before setting the frontend up: it gets the StartFrame as soon as its own
 	// setup is done, and can delegate from then on.

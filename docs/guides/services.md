@@ -418,6 +418,10 @@ user should hear it, and the frontend then runs on it; everything else it writes
 is kept as notes on the work. The user can keep talking meanwhile: a second
 request joins the work in progress, and a correction changes or stops it.
 
+The pipeline has to run in a pipeline worker that a `workers.Runner` runs,
+which is where the backend is found; anywhere else its setup fails with
+`llmwithbackend.ErrNoRunner`.
+
 The frontend's system instruction says who the assistant is, the backend's says
 what work it does, and each gets a pairing instruction that explains how the two
 work together. On the frontend, the pairing instruction and `delegate` come from
