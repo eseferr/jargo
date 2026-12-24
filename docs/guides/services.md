@@ -355,7 +355,14 @@ works. Everything the backend writes comes back as a message in the frontend's
 conversation marked `Backend:`. Its model begins a message with `>>` when the
 user should hear it, and the frontend then runs on it; everything else it writes
 is kept as notes on the work. The user can keep talking meanwhile: a second
-request joins the work in progress, and a correction changes or stops it.
+request joins the work in progress, and a correction changes or stops it. A
+reply the backend was writing when a request came is not told: the backend
+says, beside the request, what of it still holds.
+
+The pipeline has to run in a pipeline worker that a `workers.Runner` runs,
+which is where the backend is found; anywhere else its setup fails with
+`llmwithbackend.ErrNoRunner`. The pairing instruction is in English and tells
+the frontend to speak the conversation's language.
 
 The frontend's system instruction says who the assistant is, the backend's says
 what work it does, and each gets a pairing instruction that explains how the two

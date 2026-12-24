@@ -37,11 +37,19 @@ type step struct {
 	name string
 	id   string
 	args string
+	// started and release hold a "wait" step open until the test lets it go.
+	started chan<- struct{}
+	release <-chan struct{}
 }
 
 func text(s string) step    { return step{kind: "text", text: s} }
 func thought(s string) step { return step{kind: "thought", text: s} }
 func fail(s string) step    { return step{kind: "error", text: s} }
+
+// wait holds the response open, after what came before it, until release.
+func wait(started chan<- struct{}, release <-chan struct{}) step {
+	return step{kind: "wait", started: started, release: release}
+}
 
 func call(name, id, args string) step {
 	return step{kind: "call", name: name, id: id, args: args}
@@ -108,6 +116,11 @@ func (s *scriptedLLM) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 			}
 		case "error":
 			s.PushError(ctx, st.text, nil, false)
+		case "wait":
+			tasks.Await(func() {
+				st.started <- struct{}{}
+				<-st.release
+			})
 		default:
 			calls = append(calls, frames.ToolCall{ID: st.id, Name: st.name, Args: json.RawMessage(st.args)})
 		}
@@ -538,6 +551,84 @@ func TestAMessageSentWhileTheModelRunsIsTakenUpByTheNextRun(t *testing.T) {
 	}
 	if got := textsOf(events); !slices.Equal(got, []string{"Done with both."}) {
 		t.Errorf("outputs = %v", got)
+	}
+}
+
+// TestAReplyWrittenBeforeANewerRequestIsWithheld checks that a reply the model
+// was writing when a request arrived is not sent, and that the model is asked to
+// say what still holds of it beside that request.
+func TestAReplyWrittenBeforeANewerRequestIsWithheld(t *testing.T) {
+	started, mayFinish := make(chan struct{}, 1), make(chan struct{})
+	model := newScriptedLLM(0,
+		[]step{text(">> Monday at 10:30 is free."), wait(started, mayFinish)},
+		[]step{text(">> Tuesday at 14:00 is free.")},
+	)
+	s := attachedBackend(t, model, nil, nil)
+	var events []llmworker.BackendEvent
+
+	s.drive(t, func(ctx context.Context) {
+		session := s.open(ctx, t)
+		defer session.Close(ctx)
+		send(ctx, t, session, "Monday, please")
+		waitStarted(t, started)
+		send(ctx, t, session, "Make it Tuesday")
+		close(mayFinish)
+		events = untilIdle(ctx, t, session)
+	})
+
+	if got := textsOf(events); !slices.Equal(got, []string{"Tuesday at 14:00 is free."}) {
+		t.Errorf("outputs = %v", got)
+	}
+	seen := model.seen()
+	if len(seen) != 2 {
+		t.Fatalf("the model ran %d times, want 2", len(seen))
+	}
+	// The instruction and the request may reach the context in either order.
+	got := usersOf(seen[1])
+	slices.Sort(got)
+	want := []string{"Monday, please", "Make it Tuesday", llmworker.WithheldReplyInstruction}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the second run saw %q, want %q", got, want)
+	}
+}
+
+// TestAWithheldReplyBesideACallIsRewrittenOnTheCallsResult checks the
+// instruction rides the run the call's result brings when the withheld reply
+// came with a synchronous call.
+func TestAWithheldReplyBesideACallIsRewrittenOnTheCallsResult(t *testing.T) {
+	started, mayFinish := make(chan struct{}, 1), make(chan struct{})
+	model := newScriptedLLM(0,
+		[]step{text(">> Booking Monday."), wait(started, mayFinish), call("get_weather", "call_1", `{}`)},
+		[]step{text(">> Tuesday is booked.")},
+	)
+	s := attachedBackend(t, model, nil, nil)
+	var events []llmworker.BackendEvent
+
+	s.drive(t, func(ctx context.Context) {
+		session := s.open(ctx, t)
+		defer session.Close(ctx)
+		send(ctx, t, session, "Monday, please")
+		waitStarted(t, started)
+		send(ctx, t, session, "Make it Tuesday")
+		close(mayFinish)
+		events = untilIdle(ctx, t, session)
+	})
+
+	if got := textsOf(events); !slices.Equal(got, []string{"Tuesday is booked."}) {
+		t.Errorf("outputs = %v", got)
+	}
+	seen := model.seen()
+	if len(seen) != 2 {
+		t.Fatalf("the model ran %d times, want 2", len(seen))
+	}
+	// The instruction and the request may reach the context in either order.
+	got := usersOf(seen[1])
+	slices.Sort(got)
+	want := []string{"Monday, please", "Make it Tuesday", llmworker.WithheldReplyInstruction}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the second run saw %q, want %q", got, want)
 	}
 }
 

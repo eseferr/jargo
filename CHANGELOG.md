@@ -35,6 +35,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`llmworker` no longer tells a reply written before a newer request.** A
+  request that reaches the backend while its model writes a reply to the user
+  used to wait for that reply, which went out as written: a correction ("make
+  it Tuesday") came after a result it had already changed. The reply is now
+  withheld, and the run that takes the request up is told so
+  (`llmworker.WithheldReplyInstruction`), so it says what of it still holds.
+  A run held for such a request no longer lets the backend look idle before it
+  starts.
+- **`llmwithbackend` speaks the conversation's language.** The pairing
+  instruction tells the frontend to answer in the user's language: its English
+  example lines were spoken word for word in calls in other languages.
+- **`llmwithbackend` fails its setup outside a runner.** Run by a pipeline
+  worker that no `workers.Runner` runs, or by none, the setup reports
+  `llmwithbackend.ErrNoRunner` as a processor error; before, the backend
+  session failed in a log line and every delegation waited out its timeout.
 - **A TTS request slower than the stop-frame timeout no longer ends its
   context.** While a provider request is still running, its audio context does
   not go quiet, so a slow first audio (a local model synthesizing a long
