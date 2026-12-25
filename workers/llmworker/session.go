@@ -178,24 +178,43 @@ func (s *BackendSession) ended(ctx context.Context, group *jobcontext.Group) err
 	return withReason(fmt.Errorf("%w: %w", jobcontext.ErrJob, err), response)
 }
 
+// BackendReceipt is what the backend answers a message with.
+type BackendReceipt struct {
+	// Status is what the backend was doing when the message arrived: "idle" or
+	// "working".
+	Status string
+	// Request is the number the backend gave the request. Numbers grow with
+	// each request the backend takes, whoever sends it, so a BackendIdle with a
+	// lower one was sent before this request arrived. Zero when the backend does
+	// not number its requests.
+	Request int
+}
+
 // Send puts a message to the backend, the text appended to its conversation,
 // and returns what the backend was doing when it arrived: "idle" or "working".
 // It reports an error wrapping jobcontext.ErrJob, naming the backend's reason,
 // when the backend refused the message or did not answer in time.
 func (s *BackendSession) Send(ctx context.Context, request string) (string, error) {
+	receipt, err := s.SendRequest(ctx, request)
+	return receipt.Status, err
+}
+
+// SendRequest is Send with the whole of the backend's answer: what it was doing,
+// and the number it gave the request.
+func (s *BackendSession) SendRequest(ctx context.Context, request string) (BackendReceipt, error) {
 	response, err := s.ask(ctx, jobcontext.Request{
 		Name:    MessageJobName,
 		Payload: map[string]any{"request": request},
 		Timeout: s.timeout,
 	})
 	if err != nil {
-		return "", err
+		return BackendReceipt{}, err
 	}
 	status := payloadString(response, "backend")
 	if status == "" {
 		status = "idle"
 	}
-	return status, nil
+	return BackendReceipt{Status: status, Request: payloadInt(response, payloadRequest)}, nil
 }
 
 // ask runs one short job on the backend and returns its response.
@@ -228,7 +247,7 @@ func eventFromPayload(payload map[string]any) BackendEvent {
 	case ToolCallUpdateType:
 		return BackendToolCallFromPayload(payload)
 	case IdleUpdateType:
-		return BackendIdle{}
+		return BackendIdle{Request: payloadInt(payload, payloadRequest)}
 	case ErrorUpdateType:
 		return BackendError{Error: payloadString(payload, payloadError)}
 	default:

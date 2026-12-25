@@ -110,16 +110,23 @@ type fakeSession struct {
 	mu       sync.Mutex
 	requests []string
 	status   string
+	// receive runs as each request arrives, numbered from 1, before it is
+	// answered.
+	receive func(number int)
 }
 
-func (s *fakeSession) Send(_ context.Context, request string) (string, error) {
+func (s *fakeSession) SendRequest(_ context.Context, request string) (llmworker.BackendReceipt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, request)
-	if s.status == "" {
-		return "idle", nil
+	receipt := llmworker.BackendReceipt{Status: s.status, Request: len(s.requests)}
+	if receipt.Status == "" {
+		receipt.Status = "idle"
 	}
-	return s.status, nil
+	if s.receive != nil {
+		s.receive(receipt.Request)
+	}
+	return receipt, nil
 }
 
 func bound(t *testing.T, c *BackendConnector, kind frames.LLMServiceKind, session *fakeSession) *BackendConnector {

@@ -638,6 +638,51 @@ func TestAMessageSentWhileASynchronousToolIsInFlightWaitsForItsResult(t *testing
 	}
 }
 
+// TestTheBackendIdlesOnceForTheRequestsItTook checks a backend with a slow
+// synchronous call, and a request held for it, says it is idle only at the end
+// of both, naming the last request it took by the number it was answered with.
+func TestTheBackendIdlesOnceForTheRequestsItTook(t *testing.T) {
+	started, mayFinish := make(chan struct{}, 1), make(chan struct{})
+	model := newScriptedLLM(0,
+		[]step{call("slow_lookup", "call_1", `{}`)},
+		[]step{text(">> Both done.")},
+		[]step{text(">> The third too.")},
+	)
+	s := attachedBackend(t, model, []frames.Tool{tool("slow_lookup", slowLookup(started, mayFinish))}, nil)
+
+	s.drive(t, func(ctx context.Context) {
+		session := s.open(ctx, t)
+		defer session.Close(ctx)
+		request := func(text string) int {
+			receipt, err := session.SendRequest(ctx, text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return receipt.Request
+		}
+		idleAfter := func(want int, output string) {
+			events := untilIdle(ctx, t, session)
+			if got := events[len(events)-1]; got != (llmworker.BackendIdle{Request: want}) {
+				t.Errorf("idle = %+v, want it for request %d", got, want)
+			}
+			if got := textsOf(events); !slices.Equal(got, []string{output}) {
+				t.Errorf("outputs before the idle = %v, want %q", got, output)
+			}
+		}
+
+		first := request("First")
+		waitStarted(t, started)
+		second := request("Second")
+		if first != 1 || second != 2 {
+			t.Errorf("requests numbered %d and %d, want 1 and 2", first, second)
+		}
+		time.Sleep(100 * time.Millisecond) // room for an idle that should not come
+		close(mayFinish)
+		idleAfter(second, "Both done.")
+		idleAfter(request("Third"), "The third too.")
+	})
+}
+
 // TestAMessageSentWhileOnlyAnAsynchronousToolIsInFlightRunsAtOnce checks the
 // request does not wait: the model is idle and the call has its placeholder.
 func TestAMessageSentWhileOnlyAnAsynchronousToolIsInFlightRunsAtOnce(t *testing.T) {

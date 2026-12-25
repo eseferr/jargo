@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An `LLMWithBackend` backend's idle that was on its way while a newer request was sent no longer ends the background work of that request, and one that comes before the request was acknowledged no longer leaves the work announced as going for good. The backend numbers its requests: `llmworker.BackendIdle.Request` names the last one taken, and `BackendSession.SendRequest` returns the number of the request it sent.
 - Opening a WebSocket connection times out: after 10 seconds, or 5 while reconnecting. A server that accepted the connection and never answered the handshake held the service up without end.
 - Text that reaches a WebSocket TTS service while its connection is being restored waits for it and is spoken on the new connection. It was lost, or it opened a second connection that replaced the one being restored. The base now connects on demand for every WebSocket TTS service, so a provider's `RunTTS` only sends.
 - An interruption that arrives while a WebSocket TTS service is reconnecting no longer opens another connection beside it.

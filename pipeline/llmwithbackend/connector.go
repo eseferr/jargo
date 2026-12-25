@@ -48,7 +48,7 @@ type ConnectorContext struct {
 
 // backendSession is what the connector needs of the session with the backend.
 type backendSession interface {
-	Send(ctx context.Context, request string) (string, error)
+	SendRequest(ctx context.Context, request string) (llmworker.BackendReceipt, error)
 }
 
 // frontendFrames is what the connector needs of the frontend to deliver what
@@ -149,6 +149,21 @@ type BackendConnector struct {
 	// backendWorking is whether the pipeline was told the backend's background
 	// work started and not yet that it finished.
 	backendWorking bool
+	// lastRequest is the highest number the backend gave a request sent from
+	// here. An idle with a lower one was on its way while that request was sent,
+	// and says nothing about the work it started.
+	lastRequest int
+	// sending counts the requests on their way to the backend whose work has not
+	// been announced yet. An idle that arrives meanwhile may be from before one
+	// of them or the end of it, so the latest is held until they are through.
+	sending  int
+	heldIdle *heldIdle
+}
+
+// heldIdle is an idle that waits for the requests being sent.
+type heldIdle struct {
+	request  int
+	frontend workBroadcaster
 }
 
 // NewBackendConnector builds a connector.
@@ -334,10 +349,14 @@ func (c *BackendConnector) Delegate(ctx context.Context, params llm.FunctionCall
 	if err != nil {
 		return err
 	}
-	status, err := session.Send(ctx, request)
+	c.beginRequest()
+	defer c.endRequest(ctx)
+	receipt, err := session.SendRequest(ctx, request)
 	if err != nil {
 		return err
 	}
+	c.requestTaken(receipt.Request)
+	status := receipt.Status
 	if params.LLM != nil {
 		c.trace(ctx, params.LLM, map[string]any{traceEvent: "request", "text": request, "backend": status})
 	}
@@ -415,9 +434,57 @@ func (c *BackendConnector) Deliver(ctx context.Context, frontend frontendFrames,
 		}, true)
 	case llmworker.BackendIdle:
 		c.trace(ctx, frontend, map[string]any{traceEvent: "idle"})
-		slog.DebugContext(ctx, "backend is idle")
-		c.finishWork(ctx, frontend)
+		slog.DebugContext(ctx, "backend is idle", "request", e.Request)
+		c.backendIdle(ctx, frontend, e.Request)
 	}
+}
+
+// beginRequest notes that a request is on its way to the backend.
+func (c *BackendConnector) beginRequest() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sending++
+}
+
+// requestTaken records the number the backend gave a request.
+func (c *BackendConnector) requestTaken(number int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastRequest = max(c.lastRequest, number)
+}
+
+// endRequest notes that a request is through, its work announced or the
+// request failed, and once none is on its way takes up the idle held for them.
+func (c *BackendConnector) endRequest(ctx context.Context) {
+	c.mu.Lock()
+	c.sending--
+	var held *heldIdle
+	if c.sending == 0 {
+		held, c.heldIdle = c.heldIdle, nil
+	}
+	c.mu.Unlock()
+	if held != nil {
+		c.backendIdle(ctx, held.frontend, held.request)
+	}
+}
+
+// backendIdle finishes the backend's work on an idle, unless a newer request
+// has been sent since the backend announced it. number is the last request the
+// backend had taken, or zero from one that does not say, whose idle is taken as
+// it comes.
+func (c *BackendConnector) backendIdle(ctx context.Context, frontend workBroadcaster, number int) {
+	if number > 0 {
+		c.mu.Lock()
+		hold, stale := c.sending > 0, number < c.lastRequest
+		if hold {
+			c.heldIdle = &heldIdle{request: number, frontend: frontend}
+		}
+		c.mu.Unlock()
+		if hold || stale {
+			return
+		}
+	}
+	c.finishWork(ctx, frontend)
 }
 
 // startWork tells the pipeline the backend's background work has started, once

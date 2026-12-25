@@ -75,6 +75,9 @@ const (
 const (
 	payloadType  = "type"
 	payloadError = "error"
+	// payloadRequest is the number of a request: the one a message was given, in
+	// its response, and the last one taken, in an idle update.
+	payloadRequest = "request"
 )
 
 // ErrRoleDeclined is reported by NewBackend when the LLM service cannot be the
@@ -342,7 +345,12 @@ func (c BackendToolCall) ToFrame() frames.Frame {
 
 // BackendIdle says the backend has nothing left to do: no run outstanding, no
 // call in flight.
-type BackendIdle struct{}
+type BackendIdle struct {
+	// Request is the number of the last request the backend had taken when it
+	// said so (see BackendReceipt), so a frontend can tell an idle that was on
+	// its way while it sent a newer request. Zero when the backend does not say.
+	Request int
+}
 
 func (BackendIdle) isBackendEvent() {}
 
@@ -531,7 +539,8 @@ type attachedFrontend struct {
 //     the model's turns and reasoning summaries and each output the app sends
 //     with SendOutput, a BackendToolCall payload for each phase of each function
 //     call the backend makes, {"type": "idle"} when the backend has nothing left
-//     to do, and {"type": "error", "error": ...} when it could not go on. The job
+//     to do, with the number of the last request it took as "request", and
+//     {"type": "error", "error": ...} when it could not go on. The job
 //     lives until the requester cancels it, which stops the backend's work.
 //     Refused while another frontend is attached.
 //   - message: {"request": string}, appended as a user message; answers at once
@@ -564,8 +573,11 @@ type BackendWorker struct {
 	// after each). Runs are counted as the LLM picks them up and as their turns
 	// end; an interruption cancels whatever was outstanding.
 	requestsPending int
-	runsRequested   int
-	runsCompleted   int
+	// requestsTaken numbers the requests: it counts every one taken over the
+	// worker's life, and is the number of the last.
+	requestsTaken int
+	runsRequested int
+	runsCompleted int
 	// idleAnnounced reports whether the idle update has been sent for the
 	// current lull, so a call that settles after the last turn stopped does not
 	// send it twice.
@@ -802,8 +814,8 @@ func (b *BackendWorker) handleMessage(ctx context.Context, m *bus.JobRequestMess
 	if b.Working() {
 		status = "working"
 	}
-	b.queueRequest(ctx, request)
-	response := map[string]any{"backend": status}
+	number := b.queueRequest(ctx, request)
+	response := map[string]any{"backend": status, payloadRequest: number}
 	if err := b.SendJobResponse(ctx, m.JobID, response, workers.JobResponseOptions{}); err != nil {
 		slog.WarnContext(ctx, "could not answer a message", "worker", b.Name(), "err", err)
 	}
@@ -819,16 +831,18 @@ func (b *BackendWorker) refuse(ctx context.Context, jobID, reason string) {
 }
 
 // queueRequest appends a request to the backend's conversation, and runs the
-// model on it if it is idle.
+// model on it if it is idle. It returns the request's number.
 //
 // While a run is in progress or queued, or a synchronous call is in flight, the
 // request asks for no run of its own: the run that follows the current step
 // takes it up (see requestAwaitingRun). A run while a synchronous call is in
 // flight would see the call without its result, which the adapter cannot send
 // as it is.
-func (b *BackendWorker) queueRequest(ctx context.Context, request string) {
+func (b *BackendWorker) queueRequest(ctx context.Context, request string) int {
 	b.mu.Lock()
 	b.requestsPending++
+	b.requestsTaken++
+	number := b.requestsTaken
 	b.idleAnnounced = false
 	b.mu.Unlock()
 	busy, syncCall := b.modelBusy(), b.synchronousCallInFlight()
@@ -842,6 +856,7 @@ func (b *BackendWorker) queueRequest(ctx context.Context, request string) {
 	f := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleUser, Text: request}})
 	f.RunLLM = runLLM
 	b.QueueFrame(ctx, f)
+	return number
 }
 
 // runAwaitingRequest runs the model on a request that was waiting for the
@@ -937,14 +952,20 @@ func (b *BackendWorker) onAssistantTurnStopped(ctx context.Context, message aggr
 func (b *BackendWorker) announceIdleIfDone(ctx context.Context) {
 	b.mu.Lock()
 	skip := b.attached == nil || b.idleAnnounced
+	taken := b.requestsTaken
 	b.mu.Unlock()
 	if skip || b.Working() {
 		return
 	}
 	b.mu.Lock()
+	if b.requestsTaken != taken {
+		// A request arrived since the check: its own end announces the idle.
+		b.mu.Unlock()
+		return
+	}
 	b.idleAnnounced = true
 	b.mu.Unlock()
-	b.sendUpdate(context.WithoutCancel(ctx), map[string]any{payloadType: IdleUpdateType})
+	b.sendUpdate(context.WithoutCancel(ctx), map[string]any{payloadType: IdleUpdateType, payloadRequest: taken})
 }
 
 // onFunctionCallFrame relays a phase of one of the backend's own function calls
@@ -1055,6 +1076,21 @@ func payloadString(payload map[string]any, key string) string {
 		return ""
 	default:
 		return fmt.Sprint(v)
+	}
+}
+
+// payloadInt reads a payload field as a whole number, the way a value that
+// crossed a bus may carry it, 0 when it is missing or not one.
+func payloadInt(payload map[string]any, key string) int {
+	switch v := payload[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	default:
+		return 0
 	}
 }
 
