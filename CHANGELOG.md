@@ -14,6 +14,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`patientdesk.NewSTT` and `patientdesk.NewTTS`**: Patientdesk's Turkish
+  speech, Duyu streaming speech-to-text over a WebSocket and Alania
+  text-to-speech over a streamed HTTP response (24 kHz PCM by default). A first
+  session refused because the key's streams are all in use, or for want of
+  balance, is a permanent failure rather than one to redial.
 - **`mihu.NewSTT`**: Mihu's streaming speech-to-text (Umay Stream) over its
   WebSocket API, 16 kHz PCM, with hints for Turkish. The VAD's end of speech
   flushes the sentence; a busy server (close 1013) is worth another try, a

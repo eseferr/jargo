@@ -96,7 +96,7 @@ Pick any per category; each is a small `Config` + constructor.
 
 - **STT**: AssemblyAI, AWS Transcribe, Azure, Cartesia, Deepgram (incl. Flux),
   ElevenLabs, Fal, Gladia, Google Cloud, Gradium, Kyutai, Mihu, Mistral,
-  Moonshine (local), NVIDIA, OpenAI, Rime, Sarvam, Smallest, Soniox, Speechmatics,
+  Moonshine (local), NVIDIA, OpenAI, Patientdesk, Rime, Sarvam, Smallest, Soniox, Speechmatics,
   Together, Whisper (OpenAI, Groq, whisper.cpp), xAI.
 - **LLM**: Anthropic (direct + Bedrock), AWS Bedrock, Azure OpenAI, Baseten,
   Cerebras, Crusoe, DeepSeek, Fireworks, Google Gemini (direct + Vertex), Groq,
@@ -105,7 +105,7 @@ Pick any per category; each is a small `Config` + constructor.
 - **TTS**: AssemblyAI, Async, AWS Polly, Azure, Bland, Camb.ai, Cartesia,
   Deepgram, ElevenLabs, Fish, Google Cloud, Gradium, Groq, HeyGen, Inworld,
   Kokoro (local), Kyutai (incl. Pocket TTS), MiniMax, Mistral, Neuphonic, NVIDIA,
-  OpenAI, Piper (local), Resemble AI, Rime, Sarvam, Smallest, Soniox, Speechify,
+  OpenAI, Patientdesk, Piper (local), Resemble AI, Rime, Sarvam, Smallest, Soniox, Speechify,
   Speechmatics, Together, xAI, Zoom AI.
 - **Speech-to-speech**: OpenAI Realtime (direct + Azure), Gemini Live (direct + Vertex), AWS Nova Sonic, xAI Realtime, Rime Prism.
 - **Memory**: mem0.
