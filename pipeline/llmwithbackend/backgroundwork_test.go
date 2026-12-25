@@ -91,6 +91,74 @@ func TestADelegationStartsTheBackendsWorkOncePerLull(t *testing.T) {
 	}
 }
 
+// An idle announced before a newer request was sent, and delivered after it,
+// leaves the work going: only the idle that covers the request ends it.
+func TestAnIdleFromBeforeANewerRequestLeavesTheWorkGoing(t *testing.T) {
+	c := bound(t, nil, false, &fakeSession{})
+	frontend := newTextFrontend()
+	work := recordWork(frontend.Base)
+	convo := conversation(user("do it"))
+	if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
+		t.Fatal(err)
+	}
+	convo.AddMessage(user("and this"))
+	if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
+		t.Fatal(err)
+	}
+
+	c.Deliver(t.Context(), frontend.Base, llmworker.BackendIdle{Request: 1})
+	if got, want := work.frames(), []string{"started:backend"}; !slices.Equal(got, want) {
+		t.Fatalf("work frames = %v, want %v", got, want)
+	}
+	c.Deliver(t.Context(), frontend.Base, llmworker.BackendIdle{Request: 2})
+	if got, want := work.frames(), []string{"started:backend", "finished:backend"}; !slices.Equal(got, want) {
+		t.Errorf("work frames = %v, want %v", got, want)
+	}
+}
+
+// An idle that arrives while a request is being sent is judged once the
+// request is through: one from before it leaves the work going, and the
+// request's own, faster than its acknowledgment, does not leave the work
+// started for good.
+func TestAnIdleWhileARequestIsSentWaitsForIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// idleBetween ends the first request's work before the second is sent.
+		idleBetween bool
+		idle        int
+		want        []string
+	}{
+		{"from before the request", false, 1, []string{"started:backend"}},
+		{"the request's own", true, 2, []string{
+			"started:backend", "finished:backend", "started:backend", "finished:backend",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := &fakeSession{}
+			c := bound(t, nil, false, session)
+			frontend := newTextFrontend()
+			work := recordWork(frontend.Base)
+			convo := conversation(user("do it"))
+			if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.idleBetween {
+				c.Deliver(t.Context(), frontend.Base, llmworker.BackendIdle{Request: 1})
+			}
+			session.receive = func(int) {
+				c.Deliver(t.Context(), frontend.Base, llmworker.BackendIdle{Request: tc.idle})
+			}
+			convo.AddMessage(user("and this"))
+			if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
+				t.Fatal(err)
+			}
+			if got := work.frames(); !slices.Equal(got, tc.want) {
+				t.Errorf("work frames = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestABackendErrorFinishesItsWork(t *testing.T) {
 	c := bound(t, nil, false, &fakeSession{})
 	frontend := newTextFrontend()

@@ -44,6 +44,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`llmwithbackend`**: a backend's idle that was on its way while a newer
+  request was sent no longer ends the work of that request, and one that comes
+  before the request was acknowledged no longer leaves the work announced as
+  going for good. The backend numbers its requests: `BackendIdle.Request` names
+  the last one taken, `BackendSession.SendRequest` returns a request's number.
 - **Gemini takes tool schemas with references and the rest of JSON Schema.**
   A tool whose parameters had `$defs` / `$ref` (as a generator writes named
   types, an MCP server's tools for one) failed the request, and on the Live
