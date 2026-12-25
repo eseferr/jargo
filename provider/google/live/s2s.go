@@ -141,8 +141,10 @@ type LLMService struct {
 	heldTurn  bool
 	// inputMu serializes deciding on and sending realtime input, so the input
 	// held while the session did not take it reaches the session ahead of what
-	// follows, and a turn's audio after its start. Taken before mu.
-	inputMu sync.Mutex
+	// follows, and a turn's audio after its start. It is held across the sends,
+	// which let the loop go, so a task waiting for it must let it go too. Taken
+	// before mu.
+	inputMu tasks.Mutex
 	// preroll holds the most recent user audio outside a turn, while server-side
 	// detection is off, to replay once a turn starts, so the onset that started
 	// it is not clipped. Guarded by mu.

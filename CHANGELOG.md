@@ -44,6 +44,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`google/live`**: a session no longer stops for good when the user speaks
+  while the audio held during a reconnection is being sent. The task taking the
+  new audio waited for the lock on the input holding the session's loop, which
+  the sender needed back to finish.
 - **`llmwithbackend`**: a backend's idle that was on its way while a newer
   request was sent no longer ends the work of that request, and one that comes
   before the request was acknowledged no longer leaves the work announced as
