@@ -44,6 +44,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`anthropic`**: a conversation on a Claude model that ties thinking to what
+  came before it (Haiku, Opus and Sonnet 5.5 and later, Fable and Mythos 5.1
+  and later) no longer fails with "Invalid `signature` in `thinking` block" after a
+  tool result replaced its placeholder. Requests now ask for a block that no
+  longer matches to be dropped; the first drop is logged.
 - **`google/live`**: a session no longer stops for good when the user speaks
   while the audio held during a reconnection is being sent. The task taking the
   new audio waited for the lock on the input holding the session's loop, which

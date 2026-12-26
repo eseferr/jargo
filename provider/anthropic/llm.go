@@ -31,6 +31,8 @@ type LLMService struct {
 	// omitInterleavedThinking leaves the interleaved-thinking beta off every
 	// request, for a backend that does not take it.
 	omitInterleavedThinking bool
+	// thinkingDropped is set once a dropped thinking block has been logged.
+	thinkingDropped bool
 }
 
 // NewLLM builds an Anthropic LLM service.
@@ -224,6 +226,7 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 				return err
 			}
 		}
+		s.noteDroppedThinking(ctx, event)
 		if err := s.pushThought(ctx, event); err != nil {
 			return err
 		}
@@ -255,7 +258,7 @@ func (s *LLMService) newStream(
 	ctx context.Context, params sdk.MessageNewParams, rs requestSettings,
 ) *ssestream.Stream[sdk.MessageStreamEventUnion] {
 	var stream *ssestream.Stream[sdk.MessageStreamEventUnion]
-	tasks.Await(func() { stream = s.client.Messages.NewStreaming(ctx, params, s.requestOpts(rs)...) })
+	tasks.Await(func() { stream = s.client.Messages.NewStreaming(ctx, params, s.requestOpts(params, rs)...) })
 	return stream
 }
 
@@ -347,13 +350,79 @@ func interleavedThinking() option.RequestOption {
 	return option.WithHeaderAdd("anthropic-beta", interleavedThinkingBeta)
 }
 
+// thinkingBindingBeta is the Anthropic beta that lets a request say what happens
+// to a thinking block whose conversation has changed since.
+const thinkingBindingBeta = "thinking-binding-controls-2026-08-01"
+
+// bindsThinking reports whether model refuses a thinking block when anything
+// before it has changed: the Claude models after 5.0.
+func bindsThinking(model string) bool {
+	m := modelVersion.FindStringSubmatch(model)
+	if m == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	return major > 5 || (major == 5 && minor >= 1)
+}
+
+// controlsThinkingBinding reports whether the request asks for a thinking block
+// that no longer matches to be dropped rather than the request refused.
+//
+// A live conversation does change behind the model: a tool call's result
+// replaces its placeholder, and a run may have come in between. Losing that
+// block's reasoning beats losing the session. The API takes the control with
+// adaptive thinking only, and thinking set through Extra is the caller's own.
+func (s *LLMService) controlsThinkingBinding(params sdk.MessageNewParams, rs requestSettings) bool {
+	if _, ok := rs.extra["thinking"]; ok || s.omitInterleavedThinking || !bindsThinking(rs.model) {
+		return false
+	}
+	t := params.Thinking
+	return t.OfDisabled == nil && t.OfBetweenTools == nil && t.OfEnabled == nil
+}
+
+// noteDroppedThinking logs the first response that reports a dropped thinking
+// block. A dropped block is reported again on every later request.
+func (s *LLMService) noteDroppedThinking(ctx context.Context, event sdk.MessageStreamEventUnion) {
+	if s.thinkingDropped || event.Type != "message_start" {
+		return
+	}
+	var start struct {
+		Message struct {
+			InputTransformations []struct {
+				Type   string `json:"type"`
+				Path   string `json:"path"`
+				Reason string `json:"reason"`
+			} `json:"input_transformations"`
+		} `json:"message"`
+	}
+	if json.Unmarshal([]byte(event.RawJSON()), &start) != nil {
+		return
+	}
+	for _, t := range start.Message.InputTransformations {
+		if t.Type == "thinking_dropped" {
+			s.thinkingDropped = true
+			slog.InfoContext(ctx, "thinking block dropped, the conversation before it has changed",
+				"processor", s.Name(), "path", t.Path, "reason", t.Reason)
+			return
+		}
+	}
+}
+
 // requestOpts is what every request this service makes is sent with: the
 // interleaved-thinking beta, unless the service was built for a backend that
-// does not take it, and the settings' extra request fields.
-func (s *LLMService) requestOpts(rs requestSettings) []option.RequestOption {
+// does not take it, the thinking-binding control where it applies, and the
+// settings' extra request fields.
+func (s *LLMService) requestOpts(params sdk.MessageNewParams, rs requestSettings) []option.RequestOption {
 	var opts []option.RequestOption
 	if !s.omitInterleavedThinking {
 		opts = append(opts, interleavedThinking())
+	}
+	if s.controlsThinkingBinding(params, rs) {
+		// Adaptive is what these models run at when the request names no type.
+		opts = append(opts, option.WithHeaderAdd("anthropic-beta", thinkingBindingBeta),
+			option.WithJSONSet("thinking.type", "adaptive"),
+			option.WithJSONSet("thinking.block_binding.prefix_mismatch_behavior", "drop_block"))
 	}
 	for k, v := range rs.extra {
 		opts = append(opts, option.WithJSONSet(k, v))
@@ -408,6 +477,7 @@ func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMCon
 		if err := acc.Accumulate(event); err != nil {
 			return err
 		}
+		s.noteDroppedThinking(ctx, event)
 		if err := s.pushThought(ctx, event); err != nil {
 			return err
 		}
@@ -468,7 +538,7 @@ func (s *LLMService) RunInference(
 	}
 	// The request and its answer are waited for off the session's loop.
 	var msg *sdk.Message
-	tasks.Await(func() { msg, err = s.client.Messages.New(ctx, params, s.requestOpts(rs)...) })
+	tasks.Await(func() { msg, err = s.client.Messages.New(ctx, params, s.requestOpts(params, rs)...) })
 	if err != nil {
 		return "", llm.AsCompletionTimeout(ctx, err)
 	}

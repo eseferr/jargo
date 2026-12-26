@@ -404,8 +404,9 @@ func TestStreamingAppliesTheThinkingDefaultAndEffort(t *testing.T) {
 	if _, ok := first["output_config"]; ok {
 		t.Errorf("first output_config = %v, want none", first["output_config"])
 	}
-	if _, ok := second["thinking"]; ok {
-		t.Errorf("second thinking = %v, want none", second["thinking"])
+	if want := obj("type", "adaptive", "block_binding", obj("prefix_mismatch_behavior", "drop_block")); !reflect.DeepEqual(
+		second["thinking"], want) {
+		t.Errorf("second thinking = %v, want %v", second["thinking"], want)
 	}
 	if want := obj("effort", "low"); !reflect.DeepEqual(second["output_config"], want) {
 		t.Errorf("second output_config = %v, want %v", second["output_config"], want)
