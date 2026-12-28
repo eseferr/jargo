@@ -49,6 +49,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An interruption arriving while a service connects or sends text to a TTS provider is no longer taken for a failed connection: it is not counted toward giving up, not reported as an error, and does not make the service drop the connection along with its other contexts. (A message cut off halfway through still closes the connection, which is then dialed again.)
 - A TTS failure is reported in its place in the speech, after the audio ahead of it, instead of at once. The WebSocket TTS services report text they could not send before they drop the connection.
 - The Kyutai services no longer reserve gigabytes of memory for a short message that claims to hold a very long list. A faulty or hostile server could crash the process with one.
+- The Gemini LLM services log why a streamed answer holds no candidates: the prompt was blocked, or the API reported an error inside the stream. The turn ended empty with nothing said about it.
 
 ## [1.10.0] - 2026-12-22
 

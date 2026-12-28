@@ -98,3 +98,22 @@ func TestRunInferenceTruncatedReplyIsReturnedWithAWarning(t *testing.T) {
 		t.Errorf("logs = %q, want one warning naming the reason", logs)
 	}
 }
+
+// TestAnAnswerWithoutCandidatesLogsWhy checks a response with no model output
+// in it says why when the API does: the prompt blocked, or a failure reported
+// inside the stream, whose message is not logged.
+func TestAnAnswerWithoutCandidatesLogsWhy(t *testing.T) {
+	for reason, chunk := range map[string]string{
+		"PROHIBITED_CONTENT": `{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}`,
+		"UNAVAILABLE":        `{"error":{"code":503,"message":"overloaded","status":"UNAVAILABLE"}}`,
+	} {
+		t.Run(reason, func(t *testing.T) {
+			logged := capturedWarnings(t)
+			responseFrames(t, sse(chunk))
+			if logs := logged(); strings.Count(logs, "\n") != 1 || !strings.Contains(logs, reason) ||
+				strings.Contains(logs, "overloaded") {
+				t.Errorf("logs = %q, want one warning naming the reason", logs)
+			}
+		})
+	}
+}

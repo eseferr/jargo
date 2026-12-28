@@ -136,6 +136,30 @@ type genChunk struct {
 	// UsageMetadata is the token accounting so far. It can arrive on several
 	// chunks, the last holding the billable count for the whole response.
 	UsageMetadata *usageMetadata `json:"usageMetadata"` //nolint:tagliatelle // Gemini REST uses camelCase keys
+	// PromptFeedback says why the prompt was refused, on an answer that then has
+	// no candidates.
+	PromptFeedback *struct {
+		BlockReason string `json:"blockReason"` //nolint:tagliatelle // Gemini REST uses camelCase keys
+	} `json:"promptFeedback"` //nolint:tagliatelle // Gemini REST uses camelCase keys
+	// Error is a failure reported inside an answer already under way.
+	Error *struct {
+		Code   int    `json:"code"`
+		Status string `json:"status"`
+	} `json:"error"`
+}
+
+// reportNoCandidates logs why a chunk holds no model output, when it says: the
+// prompt was blocked, or the API failed after it had begun to answer. The
+// response is otherwise empty with nothing said about why.
+func (s *LLMService) reportNoCandidates(chunk genChunk) {
+	if chunk.PromptFeedback != nil && chunk.PromptFeedback.BlockReason != "" {
+		slog.Warn("the prompt was blocked",
+			"service", s.Name(), "model", s.Model(), "reason", chunk.PromptFeedback.BlockReason)
+	}
+	if chunk.Error != nil {
+		slog.Warn("the API reported an error in place of an answer",
+			"service", s.Name(), "model", s.Model(), "code", chunk.Error.Code, "status", chunk.Error.Status)
+	}
 }
 
 // usageMetadata is the token accounting Gemini reports on a response.
@@ -655,6 +679,7 @@ func (s *LLMService) handleChunk(ctx context.Context, rs *responseStream, data s
 		rs.usage = *chunk.UsageMetadata
 	}
 	if len(chunk.Candidates) == 0 {
+		s.reportNoCandidates(chunk)
 		return nil
 	}
 	// A leading chunk can carry usage metadata and no candidates, so TTFB
