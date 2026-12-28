@@ -199,14 +199,21 @@ func attachedBackend(
 	t *testing.T, model *scriptedLLM, tools []frames.Tool, transform llmworker.BackendOutputTransform,
 ) *backendSetup {
 	t.Helper()
+	return backendWith(t, model, tools, llmworker.BackendConfig{TransformOutput: transform})
+}
+
+// backendWith is attachedBackend with the rest of the configuration given.
+func backendWith(
+	t *testing.T, model *scriptedLLM, tools []frames.Tool, cfg llmworker.BackendConfig,
+) *backendSetup {
+	t.Helper()
 	if tools == nil {
 		tools = []frames.Tool{getWeather()}
 	}
 	convo := frames.NewLLMContext("You are the backend.")
 	convo.SetTools(tools)
-	backend, err := llmworker.NewBackend(llmworker.BackendConfig{
-		Name: "backend", LLM: model, Context: convo, TransformOutput: transform,
-	})
+	cfg.Name, cfg.LLM, cfg.Context = "backend", model, convo
+	backend, err := llmworker.NewBackend(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -812,6 +819,125 @@ func TestABackendErrorReachesTheFrontendAndTheStreamGoesOn(t *testing.T) {
 	}
 	if got := textsOf(events); !slices.Equal(got, []string{"Back again."}) {
 		t.Errorf("outputs = %v", got)
+	}
+}
+
+// lulls records what BeforeIdle is given, and asks again while the script has
+// something to ask.
+type lulls struct {
+	mu   sync.Mutex
+	seen []llmworker.BackendLull
+	ask  []string
+}
+
+func (l *lulls) beforeIdle(_ context.Context, lull llmworker.BackendLull) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.seen = append(l.seen, lull)
+	if len(l.ask) == 0 {
+		return ""
+	}
+	text := l.ask[0]
+	l.ask = l.ask[1:]
+	return text
+}
+
+func (l *lulls) all() []llmworker.BackendLull {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.seen)
+}
+
+// TestBeforeIdleRunsTheModelAgainOnASilentEnd checks a run that ends with an
+// empty message after a call can be asked again, and goes idle once, after the
+// run that answers.
+func TestBeforeIdleRunsTheModelAgainOnASilentEnd(t *testing.T) {
+	model := newScriptedLLM(0,
+		[]step{call("get_weather", "call_1", `{}`)},
+		nil,
+		[]step{text(">> It rains.")},
+		[]step{text(">> Still raining.")},
+	)
+	l := &lulls{ask: []string{"The user is waiting."}}
+	s := backendWith(t, model, nil, llmworker.BackendConfig{BeforeIdle: l.beforeIdle})
+	var events []llmworker.BackendEvent
+
+	s.drive(t, func(ctx context.Context) {
+		session := s.open(ctx, t)
+		defer session.Close(ctx)
+		send(ctx, t, session, "How is the weather?")
+		events = untilIdle(ctx, t, session)
+		send(ctx, t, session, "And now?")
+		events = append(events, untilIdle(ctx, t, session)...)
+	})
+
+	if got := textsOf(events); !slices.Equal(got, []string{"It rains.", "Still raining."}) {
+		t.Errorf("outputs = %v", got)
+	}
+	want := []llmworker.BackendLull{{Request: 1}, {Request: 1, Spoken: true}, {Request: 2, Spoken: true}}
+	if got := l.all(); !slices.Equal(got, want) {
+		t.Errorf("lulls = %+v, want %+v", got, want)
+	}
+	seen := model.seen()
+	if len(seen) != 4 {
+		t.Fatalf("the model ran %d times, want 4", len(seen))
+	}
+	if got := usersOf(seen[2]); !slices.Equal(got, []string{"How is the weather?", "The user is waiting."}) {
+		t.Errorf("the run asked again saw %q", got)
+	}
+}
+
+// TestBeforeIdleWaitsForACallInFlight checks it is not called while a call runs
+// on after the turn that made it.
+func TestBeforeIdleWaitsForACallInFlight(t *testing.T) {
+	started, mayFinish := make(chan struct{}, 1), make(chan struct{})
+	model := newScriptedLLM(0,
+		[]step{call("slow_lookup", "call_1", `{}`)},
+		nil, // the run on the call's placeholder says nothing
+		[]step{text(">> Found it.")},
+	)
+	l := &lulls{}
+	s := backendWith(t, model, []frames.Tool{asyncTool("slow_lookup", false, slowLookup(started, mayFinish))},
+		llmworker.BackendConfig{BeforeIdle: l.beforeIdle})
+
+	s.drive(t, func(ctx context.Context) {
+		session := s.open(ctx, t)
+		defer session.Close(ctx)
+		send(ctx, t, session, "Look it up")
+		waitStarted(t, started)
+		time.Sleep(100 * time.Millisecond) // room for a lull that should not come
+		if got := l.all(); len(got) != 0 {
+			t.Errorf("lulls while the call runs: %+v", got)
+		}
+		close(mayFinish)
+		untilIdle(ctx, t, session)
+	})
+}
+
+// TestBeforeIdleKnowsWhatTheFrontendWasTold checks what a lull reports: a note
+// is not spoken, a failure of the service is reported as one, and each
+// request starts afresh.
+func TestBeforeIdleKnowsWhatTheFrontendWasTold(t *testing.T) {
+	model := newScriptedLLM(0,
+		[]step{text("Only a note.")},
+		[]step{fail("the provider is down")},
+		nil,
+	)
+	l := &lulls{}
+	s := backendWith(t, model, nil, llmworker.BackendConfig{BeforeIdle: l.beforeIdle})
+
+	s.drive(t, func(ctx context.Context) {
+		session := s.open(ctx, t)
+		defer session.Close(ctx)
+		for range 3 {
+			send(ctx, t, session, "Go on")
+			untilIdle(ctx, t, session)
+		}
+	})
+
+	want := []llmworker.BackendLull{{Request: 1}, {Request: 2, Failed: true}, {Request: 3}}
+	if got := l.all(); !slices.Equal(got, want) {
+		t.Errorf("lulls = %+v, want %+v", got, want)
 	}
 }
 

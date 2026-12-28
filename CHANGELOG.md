@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `stt.FrameLanguage` gives the language a transcription frame carries for a language code, or none for a code that names no known language.
 - `wsutil.WithOpenTimeout` sets how long opening a WebSocket connection may take, for the connections dialed with the context it returns.
 - `frames.ClientDisconnectedFrame`, which the WebRTC, WhatsApp and LiveKit transports broadcast when a client leaves. On LiveKit its `ClientID` names the participant.
+- `llmworker.BackendConfig.BeforeIdle` is called when a backend has nothing left to do, before it says it is idle, with whether the model wrote anything for the user since the last request (`BackendLull`). The text it returns runs the model once more. A model that ended its work with an empty message left the frontend, and the user, waiting for an answer that never came.
 
 ### Changed
 

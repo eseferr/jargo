@@ -358,6 +358,21 @@ func (BackendError) isBackendEvent() {}
 // sent. It returns the output to send in its place, or nil to send nothing.
 type BackendOutputTransform func(ctx context.Context, output BackendOutput) (*BackendOutput, error)
 
+// BackendLull is what a BackendWorker knows when it runs out of things to do,
+// as BackendConfig.BeforeIdle is given it.
+type BackendLull struct {
+	// Request counts the requests taken, so a lull after a newer one can be told
+	// from another lull for the same.
+	Request int
+	// Spoken reports whether the model wrote something for the user since that
+	// request was taken: a message it marked, whatever TransformOutput made of
+	// it. An output the app sends itself does not count.
+	Spoken bool
+	// Failed reports whether the LLM service failed since that request was
+	// taken, which the frontend has been told as a BackendError.
+	Failed bool
+}
+
 // RenderExplicitRequest renders a request the frontend worded itself, with what
 // the backend should do with it after. An empty instruction uses
 // ExplicitRequestInstruction.
@@ -475,6 +490,14 @@ type BackendConfig struct {
 	// to return nil and send nothing. Outputs the app sends itself are not
 	// passed through it unless SendOutput asks.
 	TransformOutput BackendOutputTransform
+	// BeforeIdle is called when the backend has nothing left to do, before it
+	// tells the frontend so. A model may end its work with an empty message, or
+	// with one it did not mark, and the frontend then has nothing to tell a user
+	// who waits. The text returned is put to the model as a message, which runs
+	// on it instead of going idle; empty goes idle. It is called again at the end
+	// of that run, so it has to stop asking at some point. It runs on the
+	// backend's session, so it must not block. None when nil.
+	BeforeIdle func(ctx context.Context, lull BackendLull) string
 	// PairingInstruction is how the model works with the assistant, appended
 	// to the LLM's system instruction: BackendPairingInstruction when empty. One
 	// of its own has to say what that one says: that the assistant sends it
@@ -547,12 +570,15 @@ type attachedFrontend struct {
 // sometimes writes it that way. The backend's own system instruction says what
 // it does and, in plain words, what the user should be told; the pairing
 // instruction the worker appends is the only place the mark is named.
-// TransformOutput can change the flag, or the text, or drop the output.
+// TransformOutput can change the flag, or the text, or drop the output, and
+// BeforeIdle can have the model run once more when it ends its work without a
+// message for the user.
 type BackendWorker struct {
 	*ContextWorker
 
 	llm             BackendLLM
 	transformOutput BackendOutputTransform
+	beforeIdle      func(ctx context.Context, lull BackendLull) string
 
 	mu       sync.Mutex
 	attached *attachedFrontend
@@ -570,6 +596,11 @@ type BackendWorker struct {
 	// current lull, so a call that settles after the last turn stopped does not
 	// send it twice.
 	idleAnnounced bool
+	// requestsTaken, spoken and failed are what BackendLull reports: the
+	// requests taken, and whether the model wrote something for the user, and
+	// whether the LLM service failed, since the last of them.
+	requestsTaken  int
+	spoken, failed bool
 	// requestAwaitingRun is the index in the context of a request appended
 	// while the model was busy, as an append that does not run the model, or -1.
 	// The run that follows the current step takes it up, and the model sees the
@@ -598,6 +629,7 @@ func NewBackend(cfg BackendConfig) (*BackendWorker, error) {
 	b := &BackendWorker{
 		llm:                cfg.LLM,
 		transformOutput:    cfg.TransformOutput,
+		beforeIdle:         cfg.BeforeIdle,
 		requestAwaitingRun: -1,
 	}
 	wc := cfg.WorkerConfig
@@ -634,6 +666,7 @@ func NewBackend(cfg BackendConfig) (*BackendWorker, error) {
 // passes through the pipeline.
 func (b *BackendWorker) watchPipeline() {
 	event.On(b.llm.Events(), processor.EventBeforeProcessFrame, b.onBeforeLLMFrame)
+	event.On(b.llm.Events(), processor.EventError, b.onLLMError)
 	event.On(b.UserAggregator().Events(), processor.EventBeforeProcessFrame, b.onBeforeUserAggregatorFrame)
 	// The backend's function calls are relayed as they pass the assistant
 	// aggregator, which every phase of a call reaches.
@@ -828,6 +861,16 @@ func (b *BackendWorker) refuse(ctx context.Context, jobID, reason string) {
 // as it is.
 func (b *BackendWorker) queueRequest(ctx context.Context, request string) {
 	b.mu.Lock()
+	b.requestsTaken++
+	b.spoken, b.failed = false, false
+	b.mu.Unlock()
+	b.putMessage(ctx, request)
+}
+
+// putMessage appends a message to the backend's conversation, and runs the
+// model on it, or holds it for the current step (see queueRequest).
+func (b *BackendWorker) putMessage(ctx context.Context, text string) {
+	b.mu.Lock()
 	b.requestsPending++
 	b.idleAnnounced = false
 	b.mu.Unlock()
@@ -839,7 +882,7 @@ func (b *BackendWorker) queueRequest(ctx context.Context, request string) {
 		slog.DebugContext(ctx, "holding the request for the current step", "worker", b.Name(),
 			"model_busy", busy, "synchronous_call_in_flight", syncCall)
 	}
-	f := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleUser, Text: request}})
+	f := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleUser, Text: text}})
 	f.RunLLM = runLLM
 	b.QueueFrame(ctx, f)
 }
@@ -904,11 +947,16 @@ func (b *BackendWorker) onAssistantTurnStopped(ctx context.Context, message aggr
 	b.mu.Lock()
 	b.runsCompleted++
 	attached := b.attached != nil
+	note, spoken := splitSpoken(strings.TrimSpace(message.Content))
+	// A request that came during the turn is not in the context the model
+	// wrote it from.
+	if spoken != "" && b.requestAwaitingRun < 0 && b.requestsPending == 0 {
+		b.spoken = true
+	}
 	b.mu.Unlock()
 	if !attached {
 		return
 	}
-	note, spoken := splitSpoken(strings.TrimSpace(message.Content))
 	err := func() error {
 		if note != "" {
 			if err := b.emit(ctx, BackendOutput{Text: note}, true); err != nil {
@@ -929,7 +977,7 @@ func (b *BackendWorker) onAssistantTurnStopped(ctx context.Context, message aggr
 }
 
 // announceIdleIfDone sends the idle update once the backend has nothing left to
-// do, once per lull.
+// do, once per lull, unless BeforeIdle has more for the model.
 //
 // The handlers asking for it run as tasks of the backend's session, between
 // the processors moving frames rather than beside them, so what the check
@@ -943,7 +991,15 @@ func (b *BackendWorker) announceIdleIfDone(ctx context.Context) {
 	}
 	b.mu.Lock()
 	b.idleAnnounced = true
+	lull := BackendLull{Request: b.requestsTaken, Spoken: b.spoken, Failed: b.failed}
 	b.mu.Unlock()
+	if b.beforeIdle != nil {
+		if text := b.beforeIdle(ctx, lull); text != "" {
+			slog.DebugContext(ctx, "running the model again before going idle", "worker", b.Name())
+			b.putMessage(ctx, text)
+			return
+		}
+	}
 	b.sendUpdate(context.WithoutCancel(ctx), map[string]any{payloadType: IdleUpdateType})
 }
 
@@ -988,6 +1044,18 @@ func (b *BackendWorker) OnJobCancelled(ctx context.Context, m *bus.JobCancelMess
 	if request, ok := b.ActiveJobs()[m.JobID]; ok && request.JobName == AttachJobName {
 		b.stopWork(ctx, "frontend detached")
 	}
+}
+
+// onLLMError notes that the LLM service failed. The service raises it before
+// the response it failed ends, so the end of the work knows of it. A tool
+// handler that fails is not one (see onPipelineError).
+func (b *BackendWorker) onLLMError(_ context.Context, ef *frames.ErrorFrame) {
+	if ef.Category == errclass.Application {
+		return
+	}
+	b.mu.Lock()
+	b.failed = true
+	b.mu.Unlock()
 }
 
 // onPipelineError tells the frontend the backend cannot go on with what it was
