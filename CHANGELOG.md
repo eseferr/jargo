@@ -14,6 +14,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`llmworker.BackendConfig.BeforeIdle`**: called when a backend has nothing
+  left to do, before it says it is idle, with whether anything for the user was
+  written since the last request (`BackendLull`). The text it returns runs the
+  model once more. A model that ended its work with an empty message left the
+  frontend, and the user, waiting for an answer that never came.
 - **`patientdesk.NewSTT` and `patientdesk.NewTTS`**: Patientdesk's Turkish
   speech, Duyu streaming speech-to-text over a WebSocket and Alania
   text-to-speech over a streamed HTTP response (24 kHz PCM by default). A first
@@ -44,6 +49,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`gemini.LLMService`** logs why a streamed answer holds no candidates: the
+  prompt was blocked, or the API reported an error inside the stream. The turn
+  ended empty with nothing said about it.
 - **`anthropic`**: a conversation on a Claude model that ties thinking to what
   came before it (Haiku, Opus and Sonnet 5.5 and later, Fable and Mythos 5.1
   and later) no longer fails with "Invalid `signature` in `thinking` block" after a
